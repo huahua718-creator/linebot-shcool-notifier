@@ -54,6 +54,9 @@ function testSendEmailToAdmin() {
           '第二次段考各科範圍表已由教學組擬定完成',
           '煩請各科召集人與任課老師確實檢查內容',
           '若無疑義，今日下午將正式公告全校'
+        ],
+        links: [
+          { label: '段考範圍線上核對表單（測試連結）', url: 'https://docs.google.com/forms/' }
         ]
       },
       {
@@ -65,7 +68,8 @@ function testSendEmailToAdmin() {
           '檢查日期：115年11月17日(星期二)上午07:10~11:30 (11:15截止報到)，地點在活動中心。',
           '報到請帶身分證；健檢前需空腹8小時。',
           '請於11月13日(星期五)下午4點前至人事室領取健檢注意事項及採集管。'
-        ]
+        ],
+        links: []
       }
     ]
   };
@@ -218,23 +222,7 @@ function doPost(e) {
       }
 
       const affiliation = registerOrUpdateMember(memberSheet, userId, rawSenderName, timestamp);
-
-      let textContent = '';
-      let driveFileId = '';
-      let driveFileUrl = '';
-      let fileName = '';
-
-      if (messageType === 'text') {
-        textContent = message.text;
-      } else if (messageType === 'image' || messageType === 'file') {
-        fileName = message.fileName || `IMG_${Utilities.formatDate(timestamp, 'GMT+8', 'yyyyMMdd_HHmmss')}.jpg`;
-        const driveFile = saveLineContentToDrive(messageId, fileName);
-        if (driveFile) {
-          driveFileId = driveFile.getId();
-          driveFileUrl = driveFile.getUrl();
-          textContent = `[附件: ${fileName}]`;
-        }
-      }
+      const payload = extractMessagePayload(message, timestamp);
 
       const sessionGroupId = generateSessionGroupId(rawSheet, affiliation.officialSender, timestamp);
 
@@ -246,9 +234,9 @@ function doPost(e) {
         affiliation.department,
         affiliation.officialSender,
         messageType,
-        textContent,
-        driveFileId,
-        driveFileUrl,
+        payload.textContent,
+        payload.driveFileId,
+        payload.driveFileUrl,
         sessionGroupId,
         false,
         ''
@@ -264,24 +252,99 @@ function doPost(e) {
 }
 
 // ==========================
-// 5. 1 對 1 私聊處理：身分綁定、信箱修改、管理員審核預覽
+// 5. 1 對 1 私聊處理：發布公告、全民預覽、身分綁定、信箱修改、管理員審核
 // ==========================
+function setUserPostMode(userId, active) {
+  if (!userId) return;
+  const key = `POST_MODE_${userId}`;
+  if (active) {
+    SCRIPT_PROPERTIES.setProperty(key, JSON.stringify({ active: true, startedAt: Date.now() }));
+  } else {
+    SCRIPT_PROPERTIES.deleteProperty(key);
+  }
+}
+
+function isUserInPostMode(userId) {
+  if (!userId) return false;
+  const raw = SCRIPT_PROPERTIES.getProperty(`POST_MODE_${userId}`);
+  if (!raw) return false;
+  try {
+    const state = JSON.parse(raw);
+    const maxAgeMs = 30 * 60 * 1000;
+    if (state && state.active && (Date.now() - state.startedAt < maxAgeMs)) {
+      return true;
+    }
+  } catch (e) {
+    // 忽略損毀狀態並自動清除
+  }
+  SCRIPT_PROPERTIES.deleteProperty(`POST_MODE_${userId}`);
+  return false;
+}
+
+function extractMessagePayload(message, timestamp, overrideText) {
+  const messageType = message.type;
+  let textContent = '';
+  let driveFileId = '';
+  let driveFileUrl = '';
+
+  if (messageType === 'text') {
+    textContent = (typeof overrideText === 'string') ? overrideText : (message.text || '');
+  } else if (messageType === 'image' || messageType === 'file') {
+    const fileName = message.fileName || `IMG_${Utilities.formatDate(timestamp, 'GMT+8', 'yyyyMMdd_HHmmss')}.jpg`;
+    const driveFile = saveLineContentToDrive(message.id, fileName);
+    if (driveFile) {
+      driveFileId = driveFile.getId();
+      driveFileUrl = driveFile.getUrl();
+      textContent = `[附件: ${fileName}]`;
+    }
+  }
+
+  return {
+    textContent: textContent,
+    driveFileId: driveFileId,
+    driveFileUrl: driveFileUrl
+  };
+}
+
 function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, memberSheet, teacherSheet) {
   const isAdmin = isUserAdmin(userId);
   const boundProfile = findTeacherProfileByUid(teacherSheet, userId);
+  const inPostMode = isUserInPostMode(userId);
+  const timestamp = new Date(event.timestamp);
 
+  // 非文字訊息：僅在「發文模式」下允許直接上傳圖片或附件納入派報，避免一般私訊誤傳
   if (message.type !== 'text') {
-    replyForUser(event.replyToken, userId, boundProfile, '您好！本對話僅提供身分綁定與信箱設定，群組公務請直接在召集人群組中發布！');
+    if (inPostMode && (message.type === 'image' || message.type === 'file')) {
+      setUserPostMode(userId, false);
+      const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, null, rawSheet, memberSheet, boundProfile, isAdmin);
+      replyForUser(event.replyToken, userId, boundProfile, replyMsg);
+      return;
+    }
+    replyForUser(event.replyToken, userId, boundProfile, '您好！如需傳送公告圖片或附件至派報信件，請先點擊下方【發布公告】進入發文模式後再上傳；一般身分設定請輸入文字即可！');
     return;
   }
 
   const text = message.text.trim();
   const textLower = text.toLowerCase();
-  const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
-  const emailMatch = text.match(emailRegex);
 
-  // 1. 身分綁定 / 信箱查詢與修改流程
+  // 1. 取消發文模式
+  if (textLower === '取消' || textLower === '取消發文' || textLower === '!cancel') {
+    setUserPostMode(userId, false);
+    replyForUser(event.replyToken, userId, boundProfile, '已退出發文模式。如需其他服務，請點選下方功能按鈕！');
+    return;
+  }
+
+  // 2. 全體開放指令：【預覽信件】 (!preview) — 所有人皆可查看即將派送的報告
+  if (textLower === '!preview' || textLower === '預覽信件' || textLower === '預覽') {
+    setUserPostMode(userId, false);
+    const previewMsg = buildPreviewMessage(rawSheet, isAdmin);
+    replyForUser(event.replyToken, userId, boundProfile, previewMsg);
+    return;
+  }
+
+  // 3. 身分綁定 / 信箱查詢與修改流程 (指令觸發時優先執行並退出發文模式)
   if (textLower === '身分綁定' || textLower === '綁定' || textLower === '修改email' || textLower === '修改信箱' || textLower === '!bind') {
+    setUserPostMode(userId, false);
     if (boundProfile) {
       const msg = `【教師身分綁定狀態】\n\n` +
                   `• 姓名：${boundProfile.name} 老師\n` +
@@ -305,7 +368,90 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
     }
   }
 
-  // 2. 收到 Email 格式輸入 (處理初次綁定 或 修改舊信箱)
+  // 4. 查詢個人 LINE UID
+  if (textLower === '我的id' || textLower === 'id' || textLower === '!id') {
+    setUserPostMode(userId, false);
+    replyForUser(event.replyToken, userId, boundProfile, `您的 LINE User ID 為：\n${userId}\n\nLINE 暱稱：${rawSenderName}`);
+    return;
+  }
+
+  // 5. 管理員專屬指令（若管理員於發文模式誤觸指令，優先執行指令）
+  const toggleMatch = text.match(/^(剔除|保留|切換|!toggle|!exclude|!include)\s*(\d+)$/i);
+  const isAdminOnlyCmd = Boolean(
+    toggleMatch ||
+    textLower === '!testmail' || textLower === '試寄給我' || textLower === '寄給我預覽' ||
+    textLower === '!confirm' || textLower === '確認寄出' || textLower === '!send' || textLower === '立即派報' ||
+    textLower === '!status' || textLower === '查詢狀態' || textLower === '狀態' ||
+    textLower === '!members' || textLower === '人員名冊' || textLower === '名冊' ||
+    textLower === '!test' || textLower === '測試ai' || textLower === '測試'
+  );
+
+  if (isAdmin && isAdminOnlyCmd) {
+    setUserPostMode(userId, false);
+    if (toggleMatch) {
+      const action = toggleMatch[1];
+      const itemIndex = parseInt(toggleMatch[2], 10);
+      replyForUser(event.replyToken, userId, boundProfile, toggleReviewItem(itemIndex, action));
+      return;
+    }
+    if (textLower === '!testmail' || textLower === '試寄給我' || textLower === '寄給我預覽') {
+      const adminEmail = boundProfile ? boundProfile.email : Session.getActiveUser().getEmail();
+      replyForUser(event.replyToken, userId, boundProfile, sendPreviewEmailToAdmin(rawSheet, adminEmail));
+      return;
+    }
+    if (textLower === '!confirm' || textLower === '確認寄出' || textLower === '!send' || textLower === '立即派報') {
+      replyForUser(event.replyToken, userId, boundProfile, executeApprovedDigest(rawSheet, teacherSheet));
+      return;
+    }
+    if (textLower === '!status' || textLower === '查詢狀態' || textLower === '狀態') {
+      const pendingCount = getPendingMessageCount(rawSheet);
+      replyForUser(event.replyToken, userId, boundProfile, `系統狀態報告：\n目前試算表中待派報的公務訊息共有 【${pendingCount}】 筆。\n\n您可點選下方【預覽信件】先審核並挑選發布內容！`);
+      return;
+    }
+    if (textLower === '!members' || textLower === '人員名冊' || textLower === '名冊') {
+      replyForUser(event.replyToken, userId, boundProfile, getMemberDirectorySummary(memberSheet));
+      return;
+    }
+    if (textLower === '!test' || textLower === '測試ai' || textLower === '測試') {
+      replyForUser(event.replyToken, userId, boundProfile, '正在連線測試 Gemini AI 模型中，請稍候約 1~3 秒...');
+      notifyAdmin(testGeminiApi());
+      return;
+    }
+  }
+
+  // 6. 全體開放指令：【發布公告 / 發文】(!post)
+  // 6a. 單行直接發文：例如「發文 明天段考改期... https://...」或「!post 內容」
+  const inlinePostMatch = text.match(/^(?:!post|發文|發布公告|我要發文)[\s:：]+([\s\S]+)$/i);
+  if (inlinePostMatch) {
+    setUserPostMode(userId, false);
+    const postContent = inlinePostMatch[1].trim();
+    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, postContent, rawSheet, memberSheet, boundProfile, isAdmin);
+    replyForUser(event.replyToken, userId, boundProfile, replyMsg);
+    return;
+  }
+
+  // 6b. 點擊按鈕或單獨輸入指令進入互動式發文模式
+  if (textLower === '!post' || textLower === '發文' || textLower === '發布公告' || textLower === '我要發文') {
+    setUserPostMode(userId, true);
+    const postPrompt = `【進入發布公告模式】\n` +
+                       `請直接輸入並傳送您要投稿到「半日 Mail 通報」的文章內容（可附上相關網址連結，亦支援上傳圖片或檔案附件）。\n\n` +
+                       `• 若要直接一次完成，下次亦可直接輸入：\n  發文 您的公告內容...\n` +
+                       `• 若不發文，請點擊下方【取消發文】或輸入「取消」。`;
+    replyForUser(event.replyToken, userId, boundProfile, postPrompt);
+    return;
+  }
+
+  // 6c. 已在發文模式中：接收任何文字作為公告內容（優先於 Email 正則判斷，避免公告內含聯絡信箱被誤判為改信箱）
+  if (inPostMode) {
+    setUserPostMode(userId, false);
+    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, text, rawSheet, memberSheet, boundProfile, isAdmin);
+    replyForUser(event.replyToken, userId, boundProfile, replyMsg);
+    return;
+  }
+
+  // 7. 收到 Email 格式輸入 (非發文模式下才處理初次綁定或修改舊信箱)
+  const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/;
+  const emailMatch = text.match(emailRegex);
   if (emailMatch) {
     const newEmail = emailMatch[0].trim();
 
@@ -322,7 +468,7 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
                          `• 舊通知信箱：${oldEmail}\n` +
                          `• 新通知信箱 (已更新)：\n  ${newEmail}\n\n` +
                          `未來每日 12:00 與 16:00 的公務半日整理將準時寄送至您的「新信箱」！`;
-      
+
       const updatedProfile = findTeacherProfileByUid(teacherSheet, userId);
       replyForUser(event.replyToken, userId, updatedProfile, successMsg);
       return;
@@ -337,96 +483,130 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
     }
   }
 
-  // 3. 查詢個人 LINE UID
-  if (textLower === '我的id' || textLower === 'id' || textLower === '!id') {
-    replyForUser(event.replyToken, userId, boundProfile, `您的 LINE User ID 為：\n${userId}\n\nLINE 暱稱：${rawSenderName}`);
+  // 8. 非管理員嘗試執行管理員指令
+  if (!isAdmin && (isAdminOnlyCmd || text.startsWith('!') || text.includes('狀態') || text.includes('派報') || text.includes('名冊'))) {
+    replyForUser(event.replyToken, userId, boundProfile, '抱歉，此管理指令為系統管理員專屬權限。一般同仁開放使用「發布公告」、「預覽信件」與「身分綁定 / 修改Email」功能！');
     return;
-  }
-
-  // 4. 管理員專屬指令區
-  if (isAdmin) {
-    if (textLower === '!preview' || textLower === '預覽信件' || textLower === '預覽') {
-      const previewMsg = buildAdminPreviewMessage(rawSheet);
-      replyForUser(event.replyToken, userId, boundProfile, previewMsg);
-      return;
-    }
-
-    const toggleMatch = text.match(/^(剔除|保留|切換|!toggle|!exclude|!include)\s*(\d+)$/i);
-    if (toggleMatch) {
-      const action = toggleMatch[1];
-      const itemIndex = parseInt(toggleMatch[2], 10);
-      const toggleMsg = toggleReviewItem(itemIndex, action);
-      replyForUser(event.replyToken, userId, boundProfile, toggleMsg);
-      return;
-    }
-
-    if (textLower === '!testmail' || textLower === '試寄給我' || textLower === '寄給我預覽') {
-      const adminEmail = boundProfile ? boundProfile.email : Session.getActiveUser().getEmail();
-      const sendPreviewMsg = sendPreviewEmailToAdmin(rawSheet, adminEmail);
-      replyForUser(event.replyToken, userId, boundProfile, sendPreviewMsg);
-      return;
-    }
-
-    if (textLower === '!confirm' || textLower === '確認寄出' || textLower === '!send' || textLower === '立即派報') {
-      const resultMsg = executeApprovedDigest(rawSheet, teacherSheet);
-      replyForUser(event.replyToken, userId, boundProfile, resultMsg);
-      return;
-    }
-
-    if (textLower === '!status' || textLower === '查詢狀態' || textLower === '狀態') {
-      const pendingCount = getPendingMessageCount(rawSheet);
-      replyForUser(event.replyToken, userId, boundProfile, `系統狀態報告：\n目前試算表中待派報的群組公務訊息共有 【${pendingCount}】 筆。\n\n您可點選下方【預覽信件】先審核並挑選發布內容！`);
-      return;
-    }
-
-    if (textLower === '!members' || textLower === '人員名冊' || textLower === '名冊') {
-      const memberSummary = getMemberDirectorySummary(memberSheet);
-      replyForUser(event.replyToken, userId, boundProfile, memberSummary);
-      return;
-    }
-
-    if (textLower === '!test' || textLower === '測試ai' || textLower === '測試') {
-      replyForUser(event.replyToken, userId, boundProfile, '正在連線測試 Gemini AI 模型中，請稍候約 1~3 秒...');
-      const testResult = testGeminiApi();
-      notifyAdmin(testResult);
-      return;
-    }
-  } else {
-    if (text.startsWith('!') || text.includes('狀態') || text.includes('派報') || text.includes('預覽') || text.includes('名冊')) {
-      replyForUser(event.replyToken, userId, boundProfile, '抱歉，此功能為系統管理員專屬權限。一般同仁僅開放「身分綁定 / 修改信箱」功能。');
-      return;
-    }
   }
 
   sendAppropriateMenu(event.replyToken, userId, rawSenderName, boundProfile);
 }
 
-// ==========================
-// 6. 管理員審核與預覽系統核心
-// ==========================
-function buildAdminPreviewMessage(rawSheet) {
-  const pendingRows = getPendingRows(rawSheet);
-  if (pendingRows.length === 0) {
-    return '目前試算表中【無任何待處理新訊息】，暫無可預覽之信件內容。';
+function resolvePostSenderAffiliation(memberSheet, userId, rawSenderName, boundProfile) {
+  let department = '';
+  let officialSender = '';
+  const displayName = boundProfile && boundProfile.name ? boundProfile.name : rawSenderName;
+
+  if (memberSheet && userId) {
+    const data = memberSheet.getDataRange().getValues();
+    for (let i = 1; i < data.length; i++) {
+      if (data[i][0] === userId) {
+        department = data[i][2] || '';
+        officialSender = data[i][4] || '';
+        break;
+      }
+    }
   }
 
-  const digestResult = analyzeAndSummarizeWithGemini(pendingRows);
-  if (!digestResult.items || digestResult.items.length === 0) {
-    return '目前累積的訊息經 AI 判讀皆屬「召集人內部事項」，預計略過不寄信。';
+  if (!department && boundProfile && boundProfile.department && boundProfile.department !== '待確認處室') {
+    department = boundProfile.department;
+  }
+
+  if (!officialSender) {
+    officialSender = department ? `${department} (${displayName})` : displayName;
+  }
+
+  return {
+    displayName: displayName,
+    department: department || '一般同仁投稿',
+    officialSender: officialSender
+  };
+}
+
+function handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, overrideText, rawSheet, memberSheet, boundProfile, isAdmin) {
+  const senderInfo = resolvePostSenderAffiliation(memberSheet, userId, rawSenderName, boundProfile);
+  const payload = extractMessagePayload(message, timestamp, overrideText);
+
+  if (!payload.textContent) {
+    return '無法讀取您傳送的公告內容或附件，請重新點擊【發布公告】後再試一次！';
+  }
+
+  const sessionGroupId = generateSessionGroupId(rawSheet, senderInfo.officialSender, timestamp);
+
+  rawSheet.appendRow([
+    message.id,
+    timestamp,
+    userId,
+    senderInfo.displayName,
+    senderInfo.department,
+    senderInfo.officialSender,
+    message.type,
+    payload.textContent,
+    payload.driveFileId,
+    payload.driveFileUrl,
+    sessionGroupId,
+    false,
+    'DIRECT_POST'
+  ]);
+
+  const detectedUrls = extractUrlsFromText(payload.textContent);
+  const urlNote = detectedUrls.length > 0
+    ? `\n• 偵測到網址 (${detectedUrls.length} 個)：\n  ${detectedUrls.join('\n  ')}`
+    : '';
+  const snippet = payload.textContent.length > 60
+    ? `${payload.textContent.substring(0, 60)}...`
+    : payload.textContent;
+
+  if (!isAdmin) {
+    notifyAdmin(`[同仁私訊投稿通知]\n• 發布人：${senderInfo.officialSender}\n• 內容：${snippet}${urlNote}`);
+  }
+
+  return `【公告已成功收錄！】\n\n` +
+         `• 發布身分：${senderInfo.officialSender}\n` +
+         `• 收錄內容：${snippet}${urlNote}\n\n` +
+         `本文章已排入下一次定時派報（每日 12:00 / 16:00），時間到將自動彙整寄出！\n` +
+         `您可點擊下方【預覽信件】確認報告內容，或再次點選【發布公告】補充文字或圖片附件。`;
+}
+
+// ==========================
+// 6. 預覽系統與管理員審核核心
+// ==========================
+function getOrBuildReviewDigest(rawSheet) {
+  const pendingRows = getPendingRows(rawSheet);
+  if (pendingRows.length === 0) {
+    return { pendingRows: [], items: [], summary: '' };
   }
 
   const cacheKey = 'ACTIVE_REVIEW_DIGEST';
+  const idsKey = 'ACTIVE_REVIEW_IDS';
+  const summaryKey = 'ACTIVE_REVIEW_SUMMARY';
+
+  const currentPendingIds = pendingRows.map(r => r.messageId).join(',');
   const cachedJson = SCRIPT_PROPERTIES.getProperty(cacheKey);
-  let reviewState = [];
+  const cachedIds = SCRIPT_PROPERTIES.getProperty(idsKey);
+  let previousState = [];
 
   if (cachedJson) {
     try {
-      reviewState = JSON.parse(cachedJson);
-    } catch (e) { reviewState = []; }
+      previousState = JSON.parse(cachedJson);
+    } catch (e) { previousState = []; }
   }
 
-  const items = digestResult.items.map((item, idx) => {
-    const existing = reviewState.find(r => r.title === item.title);
+  // 若無新訊息且已有快取，直接沿用快取（保留管理員的剔除/保留設定且省額度）
+  if (previousState.length > 0 && cachedIds === currentPendingIds) {
+    return {
+      pendingRows: pendingRows,
+      items: previousState,
+      summary: SCRIPT_PROPERTIES.getProperty(summaryKey) || '本半日公務通報'
+    };
+  }
+
+  // 重新分析並整合網址，同時保留管理員先前的剔除狀態
+  const digestResult = analyzeAndSummarizeWithGemini(pendingRows);
+  const rawItems = digestResult.items || [];
+
+  const items = rawItems.map((item, idx) => {
+    const existing = previousState.find(r => r.title === item.title);
     return {
       index: idx + 1,
       department: item.department || '學校行政處室',
@@ -434,40 +614,78 @@ function buildAdminPreviewMessage(rawSheet) {
       title: item.title,
       official_sender: item.official_sender || item.sender || '行政同仁',
       points: item.points || [],
+      links: item.links || [],
       included: existing ? existing.included : true
     };
   });
 
+  const summary = digestResult.summary || '半日公務通報';
   SCRIPT_PROPERTIES.setProperty(cacheKey, JSON.stringify(items));
-  SCRIPT_PROPERTIES.setProperty('ACTIVE_REVIEW_SUMMARY', digestResult.summary || '半日公務通報');
+  SCRIPT_PROPERTIES.setProperty(summaryKey, summary);
+  SCRIPT_PROPERTIES.setProperty(idsKey, currentPendingIds);
 
-  return formatPreviewText(items, digestResult.summary);
+  return {
+    pendingRows: pendingRows,
+    items: items,
+    summary: summary
+  };
 }
 
-function formatPreviewText(items, summary) {
+function buildPreviewMessage(rawSheet, isAdmin) {
+  const reviewData = getOrBuildReviewDigest(rawSheet);
+  if (reviewData.pendingRows.length === 0) {
+    return '目前試算表中【無任何待處理新訊息】，暫無可預覽之信件內容。\n（您可點擊下方【發布公告】直接投稿文章到下一期報表！）';
+  }
+  if (!reviewData.items || reviewData.items.length === 0) {
+    return '目前累積的訊息經 AI 判讀皆屬「召集人內部事項」，預計略過不寄信。';
+  }
+
+  return formatPreviewText(reviewData.items, reviewData.summary, isAdmin);
+}
+
+function formatPreviewText(items, summary, isAdmin) {
   let listStr = '';
   let activeCount = 0;
 
   items.forEach(it => {
+    if (!isAdmin && !it.included) return;
     const statusIcon = it.included ? '[發送]' : '[剔除不發]';
     if (it.included) activeCount++;
-    listStr += `\n[${it.index}] ${statusIcon} ${it.title}\n` +
-               `    單位：${it.department} (${it.official_sender})\n` +
-               `    摘要：${(it.points[0] || '').substring(0, 35)}...\n`;
+    const linksPreview = (it.links && it.links.length > 0)
+      ? `\n    網址：${it.links.map(l => l.url).join(' 、 ')}`
+      : '';
+    const senderInfo = (it.official_sender && it.department && it.official_sender.includes(it.department))
+      ? it.official_sender
+      : `${it.department} (${it.official_sender})`;
+    listStr += `\n[${it.index}] ${isAdmin ? statusIcon + ' ' : ''}${it.title}\n` +
+               `    單位：${senderInfo}\n` +
+               `    摘要：${(it.points[0] || '').substring(0, 35)}...${linksPreview}\n`;
   });
 
-  return `【即將發出之半日通報預覽】\n` +
-         `本期總結：${summary}\n` +
-         `預計發送：${activeCount} / ${items.length} 則項目\n` +
-         `------------------------------------\n` +
-         `${listStr}\n` +
-         `------------------------------------\n` +
-         `[如何選擇發送項目？]\n` +
-         `• 輸入「剔除 1」可將第 1 項取消發送\n` +
-         `• 輸入「保留 1」可重新納入發送\n\n` +
-         `審核完成後，請點擊下方：\n` +
-         `• 【試寄給我】：先寄一封到您信箱看版面\n` +
-         `• 【確認寄出】：正式發信給全體老師！`;
+  if (activeCount === 0 && !isAdmin) {
+    return '目前尚無預計對全體同仁發送的公告項目。';
+  }
+
+  const header = `【即將發出之半日通報預覽】\n` +
+                 `本期總結：${summary}\n` +
+                 `預計發送：${activeCount} / ${items.length} 則項目\n` +
+                 `------------------------------------\n` +
+                 `${listStr}\n` +
+                 `------------------------------------\n`;
+
+  if (isAdmin) {
+    return header +
+           `[如何選擇發送項目？]\n` +
+           `• 輸入「剔除 1」可將第 1 項取消發送\n` +
+           `• 輸入「保留 1」可重新納入發送\n\n` +
+           `審核完成後，請點擊下方：\n` +
+           `• 【試寄給我】：先寄一封到您信箱看版面\n` +
+           `• 【確認寄出】：正式發信給全體老師！`;
+  }
+
+  return header +
+         `以上公告預計於每日 12:00 / 16:00 自動整理派送至全體教師信箱。\n` +
+         `如需新增公告文章，請點擊下方【發布公告】！`;
 }
 
 function toggleReviewItem(index, action) {
@@ -491,27 +709,22 @@ function toggleReviewItem(index, action) {
   const summary = SCRIPT_PROPERTIES.getProperty('ACTIVE_REVIEW_SUMMARY') || '';
 
   return `已更新第 [${index}] 項狀態為：${target.included ? '[發送]' : '[剔除不發]'}\n\n` +
-         formatPreviewText(items, summary);
+         formatPreviewText(items, summary, true);
 }
 
 function sendPreviewEmailToAdmin(rawSheet, adminEmail) {
-  const cacheKey = 'ACTIVE_REVIEW_DIGEST';
-  const cachedJson = SCRIPT_PROPERTIES.getProperty(cacheKey);
-  if (!cachedJson) return '尚未建立預覽清單，請先點選【預覽信件】！';
+  const reviewData = getOrBuildReviewDigest(rawSheet);
+  if (reviewData.pendingRows.length === 0) return '目前試算表中無任何待處理新訊息！';
 
-  const items = JSON.parse(cachedJson);
-  const approvedItems = items.filter(it => it.included);
-
+  const approvedItems = reviewData.items.filter(it => it.included);
   if (approvedItems.length === 0) {
     return '目前所有項目皆被設為「剔除」，無任何內容可寄送！請至少保留一項。';
   }
 
-  const summary = SCRIPT_PROPERTIES.getProperty('ACTIVE_REVIEW_SUMMARY') || '管理員預覽信件';
-  const digestData = { summary: summary, items: approvedItems };
+  const digestData = { summary: reviewData.summary, items: approvedItems };
   const htmlBody = generateHtmlEmail('管理員審核預覽', digestData);
   const plainText = generatePlainTextEmail('管理員審核預覽', digestData);
-  const pendingRows = getPendingRows(rawSheet);
-  const attachments = collectAttachments(pendingRows);
+  const attachments = collectAttachments(reviewData.pendingRows);
 
   try {
     GmailApp.sendEmail(adminEmail, `【管理員審核預覽】竹林召集人半日通報 (${approvedItems.length}則)`, plainText, {
@@ -525,35 +738,27 @@ function sendPreviewEmailToAdmin(rawSheet, adminEmail) {
   }
 }
 
+function clearReviewCache() {
+  SCRIPT_PROPERTIES.deleteProperty('ACTIVE_REVIEW_DIGEST');
+  SCRIPT_PROPERTIES.deleteProperty('ACTIVE_REVIEW_SUMMARY');
+  SCRIPT_PROPERTIES.deleteProperty('ACTIVE_REVIEW_IDS');
+}
+
 function executeApprovedDigest(rawSheet, teacherSheet) {
-  const pendingRows = getPendingRows(rawSheet);
-  if (pendingRows.length === 0) {
+  const reviewData = getOrBuildReviewDigest(rawSheet);
+  if (reviewData.pendingRows.length === 0) {
     return '目前無待發送的新訊息。';
   }
 
-  const cacheKey = 'ACTIVE_REVIEW_DIGEST';
-  const cachedJson = SCRIPT_PROPERTIES.getProperty(cacheKey);
-  let approvedItems = [];
-  let summary = '本半日公務通報';
-
-  if (cachedJson) {
-    const items = JSON.parse(cachedJson);
-    approvedItems = items.filter(it => it.included);
-    summary = SCRIPT_PROPERTIES.getProperty('ACTIVE_REVIEW_SUMMARY') || summary;
-  } else {
-    const digestResult = analyzeAndSummarizeWithGemini(pendingRows);
-    approvedItems = digestResult.items || [];
-    summary = digestResult.summary || summary;
-  }
-
+  const approvedItems = reviewData.items.filter(it => it.included);
   if (approvedItems.length === 0) {
     return '所有項目皆已被管理員剔除或為召集人內部事項，本次不寄發信件。';
   }
 
-  const digestData = { summary: summary, items: approvedItems };
+  const digestData = { summary: reviewData.summary, items: approvedItems };
   const htmlBody = generateHtmlEmail('半日公務彙整', digestData);
   const plainText = generatePlainTextEmail('半日公務彙整', digestData);
-  const attachments = collectAttachments(pendingRows);
+  const attachments = collectAttachments(reviewData.pendingRows);
   const recipients = getTeacherEmailList(teacherSheet);
 
   if (recipients.length === 0) {
@@ -570,9 +775,8 @@ function executeApprovedDigest(rawSheet, teacherSheet) {
       name: '竹林召集人通報秘書'
     });
 
-    SCRIPT_PROPERTIES.deleteProperty(cacheKey);
-    SCRIPT_PROPERTIES.deleteProperty('ACTIVE_REVIEW_SUMMARY');
-    markRowsAsProcessed(rawSheet, pendingRows, 'ADMIN_APPROVED_SENT');
+    clearReviewCache();
+    markRowsAsProcessed(rawSheet, reviewData.pendingRows, 'ADMIN_APPROVED_SENT');
 
     return `【派報完成！】已成功將 ${approvedItems.length} 則經您審核確認之公務通報發送給全體 ${recipients.length} 位老師！`;
   } catch (e) {
@@ -600,7 +804,8 @@ function getPendingRows(rawSheet) {
         content: data[r][7],
         fileId: data[r][8],
         fileUrl: data[r][9],
-        groupId: data[r][10]
+        groupId: data[r][10],
+        sourceNote: data[r][12] === 'DIRECT_POST' ? '私訊投稿(必收錄)' : '群組訊息'
       });
     }
   }
@@ -747,29 +952,19 @@ function processAndSendDigest(timeSlotLabel) {
   const digestSheet = ss.getSheetByName(SHEET_DIGEST);
   if (!rawSheet || !teacherSheet) return;
 
-  const pendingRows = getPendingRows(rawSheet);
+  const reviewData = getOrBuildReviewDigest(rawSheet);
+  const pendingRows = reviewData.pendingRows;
   if (pendingRows.length === 0) {
     console.log(`[${timeSlotLabel}] 該時段完全無待處理新訊息，系統略過不寄信。`);
     return;
   }
 
-  const cacheKey = 'ACTIVE_REVIEW_DIGEST';
-  const cachedJson = SCRIPT_PROPERTIES.getProperty(cacheKey);
-  let approvedItems = [];
-  let summary = '本半日公務通報';
-
-  if (cachedJson) {
-    const items = JSON.parse(cachedJson);
-    approvedItems = items.filter(it => it.included);
-    summary = SCRIPT_PROPERTIES.getProperty('ACTIVE_REVIEW_SUMMARY') || summary;
-  } else {
-    const digestResult = analyzeAndSummarizeWithGemini(pendingRows);
-    approvedItems = digestResult.items || [];
-    summary = digestResult.summary || summary;
-  }
+  const approvedItems = reviewData.items.filter(it => it.included);
+  const summary = reviewData.summary || '本半日公務通報';
 
   if (approvedItems.length === 0) {
     console.log(`[${timeSlotLabel}] 訊息皆屬召集人內部工作或已被管理員剔除，系統不寄信。`);
+    clearReviewCache();
     markRowsAsProcessed(rawSheet, pendingRows, `${timeSlotLabel}_SKIPPED`);
     return;
   }
@@ -809,8 +1004,7 @@ function processAndSendDigest(timeSlotLabel) {
       ]);
     }
 
-    SCRIPT_PROPERTIES.deleteProperty(cacheKey);
-    SCRIPT_PROPERTIES.deleteProperty('ACTIVE_REVIEW_SUMMARY');
+    clearReviewCache();
     notifyAdmin(`[派報完成] 已完成 [${timeSlotLabel}] 訊息派報，共發布 ${approvedItems.length} 則公務公告，發送給 ${recipients.length} 位老師！`);
   } catch (e) {
     console.error('Gmail 寄送失敗: ' + e.message);
@@ -821,39 +1015,210 @@ function processAndSendDigest(timeSlotLabel) {
 }
 
 // ==========================
-// 9. Gemini API 智慧分類與單位身分發文
+// 9. Gemini API 智慧分類、網址擷取與單位身分發文
 // ==========================
+function extractUrlsFromText(text) {
+  if (!text) return [];
+  const regex = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/gi;
+  const matches = text.toString().match(regex) || [];
+  const cleaned = matches.map(raw => {
+    let url = raw.replace(/[.,;!?]+$/, '');
+    if (url.endsWith(')') && !url.includes('(')) url = url.slice(0, -1);
+    if (url.endsWith(']') && !url.includes('[')) url = url.slice(0, -1);
+    return url;
+  });
+  return Array.from(new Set(cleaned.filter(u => /^https?:\/\/.+/i.test(u))));
+}
+
+function normalizeItemLinks(links) {
+  if (!Array.isArray(links)) return [];
+  const seen = new Set();
+  const normalized = [];
+
+  links.forEach(entry => {
+    let rawUrl = '';
+    let label = '';
+    if (typeof entry === 'string') {
+      rawUrl = entry;
+    } else if (entry && typeof entry === 'object') {
+      rawUrl = entry.url || entry.href || '';
+      label = (entry.label || entry.title || '').toString().trim();
+    }
+
+    const parsedUrls = extractUrlsFromText(rawUrl);
+    parsedUrls.forEach(u => {
+      if (!seen.has(u)) {
+        seen.add(u);
+        normalized.push({
+          label: label || '相關連結',
+          url: u
+        });
+      }
+    });
+  });
+
+  return normalized;
+}
+
+function isInternalConvenorText(text) {
+  if (!text) return false;
+  const excludeKeywords = ['僅召集人', '召集人開會', '請召集人簽到', '請召集人回覆私訊'];
+  if (excludeKeywords.some(kw => text.includes(kw))) return true;
+  return /召集人.{0,8}(?:內部|領題|領取試卷|繳交|催繳|審題表|開會)/.test(text);
+}
+
+function enrichDigestWithLinks(digestResult, rows) {
+  if (!digestResult || !Array.isArray(digestResult.items)) return digestResult;
+
+  const rowByIndex = {};
+  const rowsByGroup = {};
+
+  rows.forEach(r => {
+    rowByIndex[r.rowIndex] = r;
+    if (r.groupId) {
+      if (!rowsByGroup[r.groupId]) rowsByGroup[r.groupId] = [];
+      rowsByGroup[r.groupId].push(r);
+    }
+  });
+
+  const claimedUrls = new Set();
+  const claimedRowIndices = new Set();
+  let hasAnySourceRows = false;
+
+  // 第一輪：整合 Gemini 回傳 links、points 內含網址、以及 source_rows / 同群組訊息的原始網址
+  digestResult.items.forEach(item => {
+    const linkList = normalizeItemLinks(item.links || []);
+    const seenUrls = new Set(linkList.map(l => l.url));
+
+    const addUrls = (urls, defaultLabel) => {
+      urls.forEach(u => {
+        if (!seenUrls.has(u)) {
+          seenUrls.add(u);
+          linkList.push({ label: defaultLabel, url: u });
+        }
+      });
+    };
+
+    if (Array.isArray(item.points)) {
+      item.points.forEach(pt => addUrls(extractUrlsFromText(pt), '相關連結'));
+    }
+
+    if (Array.isArray(item.source_rows) && item.source_rows.length > 0) {
+      hasAnySourceRows = true;
+      item.source_rows.forEach(rid => {
+        claimedRowIndices.add(rid);
+        const srcRow = rowByIndex[rid];
+        if (!srcRow) return;
+        addUrls(extractUrlsFromText(srcRow.content), '公告附件連結');
+        if (srcRow.groupId && rowsByGroup[srcRow.groupId]) {
+          rowsByGroup[srcRow.groupId].forEach(gr => {
+            claimedRowIndices.add(gr.rowIndex);
+            addUrls(extractUrlsFromText(gr.content), '公告附件連結');
+          });
+        }
+      });
+    }
+
+    linkList.forEach(l => claimedUrls.add(l.url));
+    item.links = linkList;
+  });
+
+  // 第二輪保底：若為「私訊投稿(必收錄)」或 Gemini 完全未回傳 source_rows 時，依發布者與處室自動補上非內部事項之漏網網址
+  if (digestResult.items.length > 0) {
+    rows.forEach(r => {
+      if (claimedRowIndices.has(r.rowIndex)) return;
+      const rowUrls = extractUrlsFromText(r.content);
+      if (rowUrls.length === 0) return;
+
+      const isForcedPost = (r.sourceNote === '私訊投稿(必收錄)');
+      if (!isForcedPost) {
+        if (hasAnySourceRows) return; // Gemini 已明確標記收錄列，未標記者視為已過濾之內部事項
+        if (isInternalConvenorText(r.content)) return;
+      }
+
+      const missingUrls = rowUrls.filter(u => !claimedUrls.has(u));
+      if (missingUrls.length === 0) return;
+
+      let bestItem = null;
+      let bestScore = -1;
+      digestResult.items.forEach(item => {
+        let score = 0;
+        if (item.official_sender && r.sender && (item.official_sender === r.sender || item.official_sender.includes(r.rawSender || ''))) score += 4;
+        if (item.department && r.department && item.department === r.department) score += 2;
+        const itemText = `${item.title || ''} ${(item.points || []).join(' ')}`;
+        if (itemText.includes('網址') || itemText.includes('連結') || itemText.includes('表單') || itemText.includes('網站')) score += 1;
+        if (score > bestScore) {
+          bestScore = score;
+          bestItem = item;
+        }
+      });
+
+      if (!bestItem || bestScore <= 0) {
+        if (isForcedPost) {
+          bestItem = digestResult.items[0];
+        } else {
+          return;
+        }
+      }
+
+      const existingSet = new Set(bestItem.links.map(l => l.url));
+      missingUrls.forEach(u => {
+        if (!existingSet.has(u)) {
+          existingSet.add(u);
+          claimedUrls.add(u);
+          bestItem.links.push({ label: '原訊息網址連結', url: u });
+        }
+      });
+    });
+  }
+
+  return digestResult;
+}
+
 function analyzeAndSummarizeWithGemini(rows) {
   const apiKey = getActiveGeminiApiKey();
-  if (!apiKey) return fallbackRuleFilter(rows);
+  if (!apiKey) return enrichDigestWithLinks(fallbackRuleFilter(rows), rows);
+
+  const promptRows = rows.map(r => ({
+    row_id: r.rowIndex,
+    sender: r.sender,
+    department: r.department || '未指定處室',
+    type: r.type,
+    source_mode: r.sourceNote || '群組訊息',
+    content: r.content,
+    extracted_urls: extractUrlsFromText(r.content),
+    time: Utilities.formatDate(new Date(r.timestamp), 'GMT+8', 'HH:mm')
+  }));
 
   const promptText = `
-你是一位專業的高中行政教務秘書。以下是學校「召集人群組」今日由各處室幹事、主任或召集人發出的訊息清單：
-${JSON.stringify(rows.map(r => ({
-  sender: r.sender,
-  department: r.department || '未指定處室',
-  type: r.type,
-  content: r.content,
-  time: Utilities.formatDate(new Date(r.timestamp), 'GMT+8', 'HH:mm')
-})))}
+你是一位專業的高中行政教務秘書。以下是學校「召集人群組」與「同仁透過機器人投稿」的訊息清單：
+${JSON.stringify(promptRows)}
 
 【重要任務與發文身分規範】：
 1. 判斷每一則訊息「是否需要公告給全體老師」：
    - 需公告：全校時程、段考範圍與核對、公文更正、學務活動調課、榮譽榜、人事退休福利、健檢等。
+   - 若 source_mode 為「私訊投稿(必收錄)」，代表同仁主動透過 LINE Bot 視窗投稿的公告文章，務必收錄於 items 中不可剔除。
    - 僅限召集人內部事項【剔除不收錄】：例如催繳審題表、召集人會議領取試卷、私訊答覆等。
 2. 【處室單位名義連結】：
    - 若訊息發布者的文字未自帶單位名稱，請務必直接連結其後端對應的處室單位（如「教務處」、「學務處」、「人事室」），以「單位名義」擬定正式標題（例如：【教務處公告】第二次段考範圍核對、或【人事室公告】教職員健檢注意事項）。
-3. 請勿在輸出文字中使用會產生編碼衝突的特殊 Emoji 符號，保持純文字乾淨專業。
-4. 輸出嚴格的 JSON 格式（不要包含 markdown 代碼區塊），結構如下：
+3. 【網址連結 100% 完整保留規範】（極重要！）：
+   - 若訊息 content 或 extracted_urls 中包含任何 http/https 網址（如 Google 表單、報名連結、網站公文、Meet 連結），「絕不可省略或僅以文字代稱」。
+   - 必須在該項目的 "source_rows" 填入對應的 row_id，並將所有完整網址放入 "links" 陣列（附上簡短清楚的 label 說明與完整 url）。
+4. 請勿在輸出文字中使用會產生編碼衝突的特殊 Emoji 符號，保持純文字乾淨專業。
+5. 輸出嚴格的 JSON 格式（不要包含 markdown 代碼區塊），結構如下：
 {
   "summary": "1~2句話的本次半日通報總結",
   "items": [
     {
       "department": "發布處室單位",
-      "category": "教務與段考 | 學務與活動 | 人事公告 | 緊急更正 | 榮譽榜",
+      "category": "教務與段考 | 學務與活動 | 人事公告 | 緊急更正 | 榮譽榜 | 行政公告",
       "title": "以單位名義起頭之簡潔主旨標題",
       "official_sender": "官方顯示代表",
-      "points": ["重點1", "重點2", "注意事項與時限"]
+      "source_rows": [2],
+      "points": ["重點1", "重點2", "注意事項與時限"],
+      "links": [
+        { "label": "連結名稱（如：線上報名表單）", "url": "https://..." }
+      ]
     }
   ]
 }
@@ -888,29 +1253,33 @@ ${JSON.stringify(rows.map(r => ({
 
       const resJson = JSON.parse(contentText);
       const candidateText = resJson.candidates[0].content.parts[0].text;
-      return JSON.parse(candidateText);
+      const parsed = JSON.parse(candidateText);
+      return enrichDigestWithLinks(parsed, rows);
     } catch (err) {
       lastError = err;
     }
   }
 
   console.error('Gemini 呼叫失敗，改用備援規則: ' + (lastError ? lastError.message : ''));
-  return fallbackRuleFilter(rows);
+  return enrichDigestWithLinks(fallbackRuleFilter(rows), rows);
 }
 
 function fallbackRuleFilter(rows) {
-  const excludeKeywords = ['僅召集人', '召集人開會', '請召集人簽到', '請召集人回覆私訊'];
   const items = [];
   rows.forEach(r => {
-    const isInternal = excludeKeywords.some(kw => r.content && r.content.includes(kw));
-    if (!isInternal && r.content && !r.content.startsWith('[附件:')) {
+    const isInternal = isInternalConvenorText(r.content);
+    const isForced = (r.sourceNote === '私訊投稿(必收錄)');
+    if ((isForced || !isInternal) && r.content && !r.content.startsWith('[附件:')) {
       const dept = r.department || '學校行政處室';
+      const urls = extractUrlsFromText(r.content);
       items.push({
         department: dept,
         category: '一般通報',
         title: `【${dept}】${r.sender} 發布事項`,
         official_sender: r.sender,
-        points: [r.content]
+        source_rows: [r.rowIndex],
+        points: [r.content],
+        links: urls.map((u, idx) => ({ label: urls.length > 1 ? `相關連結 ${idx + 1}` : '相關連結', url: u }))
       });
     }
   });
@@ -988,24 +1357,39 @@ function getMemberDirectorySummary(sheet) {
 // ==========================
 function getQuickReplyForUser(userId, boundProfile) {
   const isAdmin = isUserAdmin(userId);
+  const inPostMode = isUserInPostMode(userId);
+
+  if (inPostMode) {
+    return {
+      items: [
+        { type: 'action', action: { type: 'message', label: '取消發文', text: '!cancel' } },
+        { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
+        { type: 'action', action: { type: 'message', label: '我的ID', text: '!id' } }
+      ]
+    };
+  }
+
+  const bindLabel = boundProfile ? '修改Email' : '身分綁定';
+  const bindText = boundProfile ? '修改Email' : '身分綁定';
 
   if (isAdmin) {
     return {
       items: [
+        { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: '試寄給我', text: '!testmail' } },
         { type: 'action', action: { type: 'message', label: '確認寄出', text: '!confirm' } },
         { type: 'action', action: { type: 'message', label: '查詢狀態', text: '!status' } },
         { type: 'action', action: { type: 'message', label: '人員名冊', text: '!members' } },
-        { type: 'action', action: { type: 'message', label: boundProfile ? '修改Email' : '身分綁定', text: boundProfile ? '修改Email' : '身分綁定' } },
+        { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
         { type: 'action', action: { type: 'message', label: '我的ID', text: '!id' } }
       ]
     };
   } else {
-    const bindLabel = boundProfile ? '修改Email' : '身分綁定';
-    const bindText = boundProfile ? '修改Email' : '身分綁定';
     return {
       items: [
+        { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
+        { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
         { type: 'action', action: { type: 'message', label: '我的ID', text: '!id' } }
       ]
@@ -1043,7 +1427,8 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
 
   if (isAdmin) {
     const adminMenuText = `【召集人通報秘書・管理員審核控制台】\n` +
-                          `您好 管理員！您可以先預覽、挑選並決定要發出的公告：\n\n` +
+                          `您好 管理員！您可以直接發文投稿，或預覽並挑選要發出的公告：\n\n` +
+                          `• 發布公告 (!post)：直接透過對話框投稿文章進入下次派報\n` +
                           `• 預覽信件 (!preview)：查看即將發出之公告清單並選擇項目\n` +
                           `• 試寄給我 (!testmail)：將挑選好的內容先寄給您看版面\n` +
                           `• 確認寄出 (!confirm)：確認無誤後，正式群發給全體老師\n` +
@@ -1061,13 +1446,18 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
                         `您目前已完成身分綁定：\n` +
                         `• 通知信箱：${boundProfile.email}\n` +
                         `• 所屬處室：${boundProfile.department}\n\n` +
-                        `若需更換公務通知信箱，請點擊下方【修改Email】！\n` +
-                        `（每日 12:00 與 16:00 之半日公務通報將準時寄至您的信箱）`;
+                        `【開放使用功能】：\n` +
+                        `• 發布公告 (!post)：在此投稿文章/網址，將於 12:00 / 16:00 隨報寄出\n` +
+                        `• 預覽信件 (!preview)：即時預覽下一班報表預計發送的公告內容\n` +
+                        `• 修改Email：更換您的公務通知接收信箱\n` +
+                        `• 我的ID (!id)：查詢個人 LINE User ID`;
     } else {
       teacherMenuText = `【竹林召集人通報秘書・同仁專區】\n` +
                         `您好 ${rawSenderName} 老師！\n\n` +
-                        `本機器人專門整理「召集人群組」之公務通知，並定時發送至同仁信箱。\n` +
-                        `您目前尚未綁定教師信箱，請點擊下方【身分綁定】依引導設定！`;
+                        `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 寄至全體信箱。\n\n` +
+                        `• 點擊【發布公告】可投稿文章到派報信件\n` +
+                        `• 點擊【預覽信件】可查看目前待發送的報表內容\n` +
+                        `• 點擊【身分綁定】可綁定您的教師姓名與通知信箱！`;
     }
 
     replyForUser(replyToken, userId, boundProfile, teacherMenuText);
@@ -1078,16 +1468,55 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
 // 12. 輔助函式 (Drive存檔、LINE Reply、純文字與 HTML 電子郵件產生)
 // ==========================
 
+function formatTextWithLinksHtml(text) {
+  if (!text) return '';
+  const regex = /(https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)/gi;
+  const parts = text.toString().split(regex);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1 && /^https?:\/\//i.test(part)) {
+      let cleanUrl = part.replace(/[.,;!?]+$/, '');
+      if (cleanUrl.endsWith(')') && !cleanUrl.includes('(')) cleanUrl = cleanUrl.slice(0, -1);
+      if (cleanUrl.endsWith(']') && !cleanUrl.includes('[')) cleanUrl = cleanUrl.slice(0, -1);
+      const trailing = part.slice(cleanUrl.length);
+      const safeUrl = escapeHtml(cleanUrl);
+      return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline; word-break: break-all;">${safeUrl}</a>${escapeHtml(trailing)}`;
+    }
+    return escapeHtml(part);
+  }).join('');
+}
+
 /**
- * 徹底解決「問號亂碼」的核心：完整標準 HTML5 + UTF-8 標頭 + 移除任何易亂碼的 4-byte Emoji
+ * 徹底解決「問號亂碼」的核心：完整標準 HTML5 + UTF-8 標頭 + 移除任何易亂碼的 4-byte Emoji + 完整網址可點擊保留
  */
 function generateHtmlEmail(timeSlotLabel, digest) {
   let cardsHtml = '';
   digest.items.forEach(item => {
     let listHtml = '';
-    item.points.forEach(pt => {
-      listHtml += `<li style="margin-bottom: 6px; color: #334155; line-height: 1.6;">${escapeHtml(pt)}</li>`;
+    (item.points || []).forEach(pt => {
+      listHtml += `<li style="margin-bottom: 6px; color: #334155; line-height: 1.6;">${formatTextWithLinksHtml(pt)}</li>`;
     });
+
+    const normalizedLinks = normalizeItemLinks(item.links || []);
+    let linksBoxHtml = '';
+    if (normalizedLinks.length > 0) {
+      const linkItemsHtml = normalizedLinks.map(lk => {
+        const safeHref = escapeHtml(lk.url);
+        const safeLabel = escapeHtml(lk.label || '相關連結');
+        return `<li style="margin-bottom: 6px; line-height: 1.5; word-break: break-all;">` +
+               `<strong style="color: #1e40af;">${safeLabel}：</strong>` +
+               `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline;">${safeHref}</a>` +
+               `</li>`;
+      }).join('');
+
+      linksBoxHtml = `
+        <div style="margin-top: 12px; padding: 10px 14px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
+          <div style="font-size: 12px; font-weight: bold; color: #1e40af; margin-bottom: 6px;">【相關網址連結】</div>
+          <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #334155;">
+            ${linkItemsHtml}
+          </ul>
+        </div>
+      `;
+    }
 
     const deptTag = item.department ? `<span style="display: inline-block; background-color: #1e40af; color: #ffffff; padding: 3px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; margin-right: 6px;">${escapeHtml(item.department)}</span>` : '';
     const catTag = item.category ? `<span style="display: inline-block; background-color: #e2e8f0; color: #334155; padding: 3px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; margin-right: 8px;">${escapeHtml(item.category)}</span>` : '';
@@ -1104,6 +1533,7 @@ function generateHtmlEmail(timeSlotLabel, digest) {
         <ul style="margin: 0; padding-left: 20px; font-size: 14px;">
           ${listHtml}
         </ul>
+        ${linksBoxHtml}
       </div>
     `;
   });
@@ -1156,7 +1586,7 @@ function generateHtmlEmail(timeSlotLabel, digest) {
 }
 
 /**
- * 乾淨純文字備援字串 (防止舊版客戶端或預覽 Snippet 抓出 Emoji 亂碼)
+ * 乾淨純文字備援字串 (防止舊版客戶端或預覽 Snippet 抓出 Emoji 亂碼，並完整附上網址)
  */
 function generatePlainTextEmail(timeSlotLabel, digest) {
   let plain = `【竹林召集人群組 半日訊息整理】\n` +
@@ -1165,11 +1595,22 @@ function generatePlainTextEmail(timeSlotLabel, digest) {
               `----------------------------------------\n`;
 
   digest.items.forEach((item, idx) => {
+    const senderName = item.official_sender || item.sender || '';
+    const unitInfo = (senderName && item.department && senderName.includes(item.department))
+      ? senderName
+      : `${item.department} (${senderName})`;
     plain += `\n[${idx + 1}] ${item.title}\n` +
-             `發布單位：${item.department} (${item.official_sender || item.sender})\n`;
-    item.points.forEach(pt => {
+             `發布單位：${unitInfo}\n`;
+    (item.points || []).forEach(pt => {
       plain += `• ${pt}\n`;
     });
+    const normalizedLinks = normalizeItemLinks(item.links || []);
+    if (normalizedLinks.length > 0) {
+      plain += `[相關連結]\n`;
+      normalizedLinks.forEach(lk => {
+        plain += `  - ${lk.label}：${lk.url}\n`;
+      });
+    }
   });
 
   plain += `\n----------------------------------------\n` +
