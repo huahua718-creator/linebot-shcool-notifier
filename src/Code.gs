@@ -43,41 +43,39 @@ function testSendEmailToAdmin() {
   console.log(`今日剩餘寄信額度：${remainingQuota} 封`);
 
   const mockDigest = {
-    summary: '此為系統寄件編碼防亂碼測試信。教務處發布段考核對提醒，學務處公告健檢時程。',
+    summary: '教務處：段考範圍核對；人事室：11/17教職員健檢。',
     items: [
       {
         department: '教務處',
         category: '教務與段考',
-        title: '【教務處公告】115-1 第二次段考範圍通知確認',
+        title: '【教務處】115-1 第二次段考範圍核對',
         official_sender: '教務處教學組 (黃怡瑜老師)',
         points: [
-          '第二次段考各科範圍表已由教學組擬定完成',
-          '煩請各科召集人與任課老師確實檢查內容',
-          '若無疑義，今日下午將正式公告全校'
+          '各科範圍表已擬定，請召集人與任課老師核對內容',
+          '無疑義將於今日下午正式公告全校'
         ],
         links: [
-          { label: '段考範圍線上核對表單（測試連結）', url: 'https://docs.google.com/forms/' }
+          { label: '線上核對表單（測試連結）', url: 'https://docs.google.com/forms/' }
         ]
       },
       {
         department: '人事室',
         category: '人事公告',
-        title: '【人事室公告】115年度全體教職員工健康檢查注意事項與時程',
+        title: '【人事室】115年度教職員工健康檢查',
         official_sender: '人事室',
         points: [
-          '檢查日期：115年11月17日(星期二)上午07:10~11:30 (11:15截止報到)，地點在活動中心。',
-          '報到請帶身分證；健檢前需空腹8小時。',
-          '請於11月13日(星期五)下午4點前至人事室領取健檢注意事項及採集管。'
+          '11/17(二) 07:10~11:30 活動中心（11:15截止報到）',
+          '帶身分證並空腹8小時（可服血壓藥）',
+          '11/13(五) 16:00前至人事室領採集管'
         ],
         links: []
       }
     ]
   };
 
-  const htmlBody = generateHtmlEmail('管理員寄件測試時段', mockDigest);
-  const plainText = generatePlainTextEmail('管理員寄件測試時段', mockDigest);
-  const todayStr = Utilities.formatDate(new Date(), 'GMT+8', 'yyyy/MM/dd HH:mm');
-  const subject = `【測試信件】竹林召集人群組 半日訊息整理 (${todayStr})`;
+  const htmlBody = generateHtmlEmail('測試', mockDigest, 0);
+  const plainText = generatePlainTextEmail('測試', mockDigest, 0);
+  const subject = buildDigestSubject('測試', mockDigest.items, '【測試】');
 
   try {
     GmailApp.sendEmail(adminEmail, subject, plainText, {
@@ -722,12 +720,13 @@ function sendPreviewEmailToAdmin(rawSheet, adminEmail) {
   }
 
   const digestData = { summary: reviewData.summary, items: approvedItems };
-  const htmlBody = generateHtmlEmail('管理員審核預覽', digestData);
-  const plainText = generatePlainTextEmail('管理員審核預覽', digestData);
   const attachments = collectAttachments(reviewData.pendingRows);
+  const htmlBody = generateHtmlEmail('預覽', digestData, attachments.length);
+  const plainText = generatePlainTextEmail('預覽', digestData, attachments.length);
+  const subject = buildDigestSubject('預覽', approvedItems, '【預覽】');
 
   try {
-    GmailApp.sendEmail(adminEmail, `【管理員審核預覽】竹林召集人半日通報 (${approvedItems.length}則)`, plainText, {
+    GmailApp.sendEmail(adminEmail, subject, plainText, {
       htmlBody: htmlBody,
       attachments: attachments,
       name: '竹林召集人通報秘書 (預覽)'
@@ -756,17 +755,16 @@ function executeApprovedDigest(rawSheet, teacherSheet) {
   }
 
   const digestData = { summary: reviewData.summary, items: approvedItems };
-  const htmlBody = generateHtmlEmail('半日公務彙整', digestData);
-  const plainText = generatePlainTextEmail('半日公務彙整', digestData);
   const attachments = collectAttachments(reviewData.pendingRows);
+  const htmlBody = generateHtmlEmail('即時通報', digestData, attachments.length);
+  const plainText = generatePlainTextEmail('即時通報', digestData, attachments.length);
   const recipients = getTeacherEmailList(teacherSheet);
 
   if (recipients.length === 0) {
     return '派報中斷：Teacher_List 工作表中沒有啟用 (TRUE) 的教師 Email！';
   }
 
-  const todayStr = Utilities.formatDate(new Date(), 'GMT+8', 'yyyy/MM/dd');
-  const subject = `【竹林召集人通報】${todayStr} 重點訊息整理`;
+  const subject = buildDigestSubject('即時', approvedItems);
 
   try {
     GmailApp.sendEmail(recipients.join(','), subject, plainText, {
@@ -970,9 +968,9 @@ function processAndSendDigest(timeSlotLabel) {
   }
 
   const digestData = { summary: summary, items: approvedItems };
-  const htmlBody = generateHtmlEmail(timeSlotLabel, digestData);
-  const plainText = generatePlainTextEmail(timeSlotLabel, digestData);
   const attachments = collectAttachments(pendingRows);
+  const htmlBody = generateHtmlEmail(timeSlotLabel, digestData, attachments.length);
+  const plainText = generatePlainTextEmail(timeSlotLabel, digestData, attachments.length);
   const recipients = getTeacherEmailList(teacherSheet);
 
   if (recipients.length === 0) {
@@ -980,8 +978,7 @@ function processAndSendDigest(timeSlotLabel) {
     return;
   }
 
-  const todayStr = Utilities.formatDate(new Date(), 'GMT+8', 'yyyy/MM/dd');
-  const subject = `【竹林召集人通報】${todayStr} ${timeSlotLabel} 重點訊息整理`;
+  const subject = buildDigestSubject(timeSlotLabel, approvedItems);
 
   try {
     GmailApp.sendEmail(recipients.join(','), subject, plainText, {
@@ -1194,30 +1191,35 @@ function analyzeAndSummarizeWithGemini(rows) {
 你是一位專業的高中行政教務秘書。以下是學校「召集人群組」與「同仁透過機器人投稿」的訊息清單：
 ${JSON.stringify(promptRows)}
 
-【重要任務與發文身分規範】：
+【重要任務與極簡手機預覽規範】：
 1. 判斷每一則訊息「是否需要公告給全體老師」：
-   - 需公告：全校時程、段考範圍與核對、公文更正、學務活動調課、榮譽榜、人事退休福利、健檢等。
+   - 需公告：全校時程、段考範圍與核對、公文更正、學務活動調課、榮譽榜、人事退休福利、健檢、校園環境清理等。
    - 若 source_mode 為「私訊投稿(必收錄)」，代表同仁主動透過 LINE Bot 視窗投稿的公告文章，務必收錄於 items 中不可剔除。
    - 僅限召集人內部事項【剔除不收錄】：例如催繳審題表、召集人會議領取試卷、私訊答覆等。
-2. 【處室單位名義連結】：
-   - 若訊息發布者的文字未自帶單位名稱，請務必直接連結其後端對應的處室單位（如「教務處」、「學務處」、「人事室」），以「單位名義」擬定正式標題（例如：【教務處公告】第二次段考範圍核對、或【人事室公告】教職員健檢注意事項）。
-3. 【網址連結 100% 完整保留規範】（極重要！）：
+2. 【極簡高密度摘要原則（老師不點開信件即可直接預覽重點）】：
+   - title：請用「【處室】簡短核心動作/主題」格式（例：【總務處】今日14:30整理導師室冰箱），務必精簡，去掉「公告」、「相關事宜」、「注意事項與時程」等冗贅尾字。
+   - points：每則 1～3 點，每點盡量控制在 25 字以內，直接列出「時間、地點、對象、具體要求、截止期限」；絕不重複標題已出現的詞，嚴禁寫「請各位老師留意」、「煩請協助轉知」等客套廢話。
+   - official_sender：若能辨識具體承辦人姓名請填入（如「黃怡瑜老師」）；若無具體姓名，直接填處室名稱即可，嚴禁填寫「學校行政」、「行政同仁」等無意義代稱。
+   - summary：用 25 字以內簡述各則主題，禁止出現「今日召集人群組訊息包含 N 則...」、「提醒相關事宜」等 AI 套話。
+3. 【處室單位名義連結】：
+   - 若訊息發布者的文字未自帶單位名稱，請連結其後端對應的處室單位（如「教務處」、「學務處」、「總務處」、「人事室」）。
+4. 【網址連結 100% 完整保留規範】（極重要！）：
    - 若訊息 content 或 extracted_urls 中包含任何 http/https 網址（如 Google 表單、報名連結、網站公文、Meet 連結），「絕不可省略或僅以文字代稱」。
    - 必須在該項目的 "source_rows" 填入對應的 row_id，並將所有完整網址放入 "links" 陣列（附上簡短清楚的 label 說明與完整 url）。
-4. 請勿在輸出文字中使用會產生編碼衝突的特殊 Emoji 符號，保持純文字乾淨專業。
-5. 輸出嚴格的 JSON 格式（不要包含 markdown 代碼區塊），結構如下：
+5. 請勿在輸出文字中使用會產生編碼衝突的特殊 Emoji 符號，保持純文字乾淨專業。
+6. 輸出嚴格的 JSON 格式（不要包含 markdown 代碼區塊），結構如下：
 {
-  "summary": "1~2句話的本次半日通報總結",
+  "summary": "25字內精簡主題總覽",
   "items": [
     {
       "department": "發布處室單位",
       "category": "教務與段考 | 學務與活動 | 人事公告 | 緊急更正 | 榮譽榜 | 行政公告",
-      "title": "以單位名義起頭之簡潔主旨標題",
-      "official_sender": "官方顯示代表",
+      "title": "【處室】簡短明確之核心標題",
+      "official_sender": "具體承辦人或處室名稱",
       "source_rows": [2],
-      "points": ["重點1", "重點2", "注意事項與時限"],
+      "points": ["精簡重點1（含時地動作）", "精簡重點2"],
       "links": [
-        { "label": "連結名稱（如：線上報名表單）", "url": "https://..." }
+        { "label": "連結名稱（如：報名表單）", "url": "https://..." }
       ]
     }
   ]
@@ -1485,60 +1487,102 @@ function formatTextWithLinksHtml(text) {
   }).join('');
 }
 
+function isGenericSender(senderName, department) {
+  if (!senderName) return true;
+  const trimmed = senderName.toString().trim();
+  const deptTrimmed = (department || '').toString().trim();
+  if (!trimmed || trimmed === deptTrimmed) return true;
+  const genericList = ['學校行政', '學校行政處室', '行政同仁', '未指定處室', '一般同仁投稿', '群組同仁'];
+  return genericList.includes(trimmed);
+}
+
+function formatCardTitle(item) {
+  let title = (item.title || '').toString().trim();
+  const dept = (item.department || '').toString().trim();
+  if (!title.startsWith('【') && dept && !['學校行政處室', '學校行政', '未指定處室'].includes(dept)) {
+    title = `【${dept}】${title}`;
+  }
+  return title;
+}
+
+function buildDigestSubject(timeSlotLabel, items, prefixTag) {
+  const dateStr = Utilities.formatDate(new Date(), 'GMT+8', 'MM/dd');
+  let slotShort = (timeSlotLabel || '').toString().trim();
+  if (slotShort.includes('12:00')) slotShort = '午';
+  else if (slotShort.includes('16:00')) slotShort = '下午';
+
+  const topicParts = (items || []).slice(0, 2).map(it => {
+    const cleanTitle = (it.title || '').replace(/^【[^】]+】\s*/, '').trim();
+    const deptPrefix = it.department && !['學校行政處室', '學校行政', '一般同仁投稿', '未指定處室'].includes(it.department)
+      ? `${it.department}：`
+      : '';
+    const combined = `${deptPrefix}${cleanTitle}`;
+    return combined.length > 18 ? `${combined.substring(0, 18)}…` : combined;
+  });
+
+  const topicsText = topicParts.length > 0 ? topicParts.join('；') : '無新公告';
+  const countNote = (items && items.length > 1) ? ` (共${items.length}則)` : '';
+  const prefix = prefixTag ? `${prefixTag}` : '';
+  return `${prefix}[${dateStr} ${slotShort}] ${topicsText}${countNote}`;
+}
+
 /**
- * 徹底解決「問號亂碼」的核心：完整標準 HTML5 + UTF-8 標頭 + 移除任何易亂碼的 4-byte Emoji + 完整網址可點擊保留
+ * 徹底解決「問號亂碼」與「手機預覽冗字過多」：
+ * 去除重複 Preheader / 廢話摘要盒 / 冗贅標籤，讓手機預覽前 10 行直接呈現編號重點與連結，免點開即可閱讀
  */
-function generateHtmlEmail(timeSlotLabel, digest) {
+function generateHtmlEmail(timeSlotLabel, digest, attachmentCount) {
+  const items = digest.items || [];
+  const attCount = typeof attachmentCount === 'number' ? attachmentCount : 0;
+  const dateStr = Utilities.formatDate(new Date(), 'GMT+8', 'MM/dd');
+
+  let slotDisplay = (timeSlotLabel || '').toString().trim();
+  if (slotDisplay === '中午 12:00') slotDisplay = '午';
+  else if (slotDisplay === '下午 16:00') slotDisplay = '下午';
+
   let cardsHtml = '';
-  digest.items.forEach(item => {
+  items.forEach((item, idx) => {
     let listHtml = '';
     (item.points || []).forEach(pt => {
-      listHtml += `<li style="margin-bottom: 6px; color: #334155; line-height: 1.6;">${formatTextWithLinksHtml(pt)}</li>`;
+      listHtml += `<li style="margin-bottom: 5px; color: #1e293b; line-height: 1.55;">${formatTextWithLinksHtml(pt)}</li>`;
     });
 
     const normalizedLinks = normalizeItemLinks(item.links || []);
-    let linksBoxHtml = '';
+    let linksHtml = '';
     if (normalizedLinks.length > 0) {
       const linkItemsHtml = normalizedLinks.map(lk => {
         const safeHref = escapeHtml(lk.url);
         const safeLabel = escapeHtml(lk.label || '相關連結');
-        return `<li style="margin-bottom: 6px; line-height: 1.5; word-break: break-all;">` +
+        return `<div style="margin-top: 4px; font-size: 13px; line-height: 1.45; word-break: break-all;">` +
                `<strong style="color: #1e40af;">${safeLabel}：</strong>` +
                `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline;">${safeHref}</a>` +
-               `</li>`;
+               `</div>`;
       }).join('');
-
-      linksBoxHtml = `
-        <div style="margin-top: 12px; padding: 10px 14px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
-          <div style="font-size: 12px; font-weight: bold; color: #1e40af; margin-bottom: 6px;">【相關網址連結】</div>
-          <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #334155;">
-            ${linkItemsHtml}
-          </ul>
-        </div>
-      `;
+      linksHtml = `<div style="margin-top: 8px; padding: 8px 10px; background-color: #f8fafc; border-radius: 4px; border: 1px solid #e2e8f0;">${linkItemsHtml}</div>`;
     }
 
-    const deptTag = item.department ? `<span style="display: inline-block; background-color: #1e40af; color: #ffffff; padding: 3px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; margin-right: 6px;">${escapeHtml(item.department)}</span>` : '';
-    const catTag = item.category ? `<span style="display: inline-block; background-color: #e2e8f0; color: #334155; padding: 3px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; margin-right: 8px;">${escapeHtml(item.category)}</span>` : '';
-    const senderDisplay = escapeHtml(item.official_sender || item.sender || '學校行政處室');
+    const displayTitle = formatCardTitle(item);
+    const showSender = !isGenericSender(item.official_sender, item.department);
+    const senderSublineHtml = showSender
+      ? `<div style="font-size: 12px; color: #64748b; margin-bottom: 6px;">發布：${escapeHtml(item.official_sender)}</div>`
+      : '';
 
     cardsHtml += `
-      <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-left: 4px solid #1e40af; border-radius: 6px; padding: 18px 20px; margin-bottom: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-        <div style="margin-bottom: 10px; font-size: 12px; color: #64748b;">
-          ${deptTag}
-          ${catTag}
-          <span style="color: #475569;">發布單位/人員：<strong>${senderDisplay}</strong></span>
+      <div style="background-color: #ffffff; border: 1px solid #cbd5e1; border-left: 4px solid #1e40af; border-radius: 6px; padding: 14px 16px; margin-bottom: 14px;">
+        <div style="font-size: 16px; font-weight: bold; color: #0f172a; line-height: 1.4; margin-bottom: 6px;">
+          <span style="color: #1e40af;">${idx + 1}.</span> ${escapeHtml(displayTitle)}
         </div>
-        <h3 style="margin: 0 0 12px 0; font-size: 17px; color: #0f172a; font-weight: bold; line-height: 1.4;">${escapeHtml(item.title)}</h3>
-        <ul style="margin: 0; padding-left: 20px; font-size: 14px;">
+        ${senderSublineHtml}
+        <ul style="margin: 0; padding-left: 18px; font-size: 14px;">
           ${listHtml}
         </ul>
-        ${linksBoxHtml}
+        ${linksHtml}
       </div>
     `;
   });
 
-  const escapedSummary = escapeHtml(digest.summary || '今日半日重要公務通報');
+  const attachmentFooterHtml = attCount > 0
+    ? `<div style="margin-top: 12px; padding: 10px 12px; background-color: #eff6ff; border: 1px solid #bfdbfe; border-radius: 6px; font-size: 12px; color: #1e40af; text-align: center;">夾帶 ${attCount} 個檔案附件，請於信件下方開啟下載</div>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="zh-TW">
@@ -1546,38 +1590,19 @@ function generateHtmlEmail(timeSlotLabel, digest) {
   <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>竹林召集人群組 半日訊息整理</title>
+  <title>竹林校務通報</title>
 </head>
-<body style="margin: 0; padding: 20px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Microsoft JhengHei', sans-serif; color: #334155; -webkit-font-smoothing: antialiased;">
-  <!-- 防預覽亂碼隱藏前綴 (Preheader) -->
-  <div style="display: none; max-height: 0px; overflow: hidden; font-size: 1px; line-height: 1px; color: #ffffff;">
-    ${escapedSummary}
-  </div>
-
-  <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 12px rgba(0,0,0,0.06);">
-    <!-- 頂端校務標題列 -->
-    <div style="background: linear-gradient(135deg, #1e3a8a 0%, #0369a1 100%); color: #ffffff; padding: 24px; text-align: center;">
-      <h1 style="margin: 0; font-size: 21px; font-weight: bold; letter-spacing: 0.5px;">竹林召集人群組 半日訊息整理</h1>
-      <p style="margin: 8px 0 0 0; font-size: 13px; opacity: 0.9;">發布時段：${escapeHtml(timeSlotLabel)} ｜ 公務通知已依處室整合派發</p>
+<body style="margin: 0; padding: 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Microsoft JhengHei', sans-serif; color: #1e293b; -webkit-font-smoothing: antialiased;">
+  <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0;">
+    <div style="background-color: #1e3a8a; color: #ffffff; padding: 12px 16px; font-size: 14px; font-weight: bold;">
+      竹林校務通報 ｜ ${escapeHtml(dateStr)} ${escapeHtml(slotDisplay)} (共 ${items.length} 則)
     </div>
 
-    <div style="padding: 24px;">
-      <!-- 摘要速覽區塊 -->
-      <div style="background-color: #eff6ff; border-left: 4px solid #2563eb; border-radius: 4px; padding: 14px 16px; margin-bottom: 24px;">
-        <div style="font-size: 14px; font-weight: bold; color: #1e40af; margin-bottom: 4px;">【重點速覽】</div>
-        <div style="font-size: 14px; color: #1e3a8a; line-height: 1.6;">${escapedSummary}</div>
-      </div>
-
-      <!-- 公告卡片列表 -->
+    <div style="padding: 16px;">
       ${cardsHtml}
-
-      <!-- 底部附件提示與版權 -->
-      <div style="margin-top: 24px; padding: 16px; background-color: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; text-align: center;">
-        <div style="font-size: 13px; font-weight: bold; color: #0369a1; margin-bottom: 4px;">[附件下載說明]</div>
-        <div style="font-size: 12px; color: #64748b; line-height: 1.5;">
-          相關公文 PDF 與通知圖片已隨信夾帶於下方附件，請同仁查閱下載。<br>
-          本信件由「竹林召集人通報秘書」系統自動整理發送。
-        </div>
+      ${attachmentFooterHtml}
+      <div style="margin-top: 12px; text-align: center; font-size: 11px; color: #94a3b8;">
+        召集人通報秘書自動發送
       </div>
     </div>
   </div>
@@ -1586,38 +1611,35 @@ function generateHtmlEmail(timeSlotLabel, digest) {
 }
 
 /**
- * 乾淨純文字備援字串 (防止舊版客戶端或預覽 Snippet 抓出 Emoji 亂碼，並完整附上網址)
+ * 極簡純文字版本（確保只抓純文字預覽的收信軟體第一行就顯示實質重點與網址）
  */
-function generatePlainTextEmail(timeSlotLabel, digest) {
-  let plain = `【竹林召集人群組 半日訊息整理】\n` +
-              `發布時段：${timeSlotLabel}\n\n` +
-              `【重點速覽】\n${digest.summary}\n\n` +
-              `----------------------------------------\n`;
+function generatePlainTextEmail(timeSlotLabel, digest, attachmentCount) {
+  const items = digest.items || [];
+  const attCount = typeof attachmentCount === 'number' ? attachmentCount : 0;
+  let plain = '';
 
-  digest.items.forEach((item, idx) => {
-    const senderName = item.official_sender || item.sender || '';
-    const unitInfo = (senderName && item.department && senderName.includes(item.department))
-      ? senderName
-      : `${item.department} (${senderName})`;
-    plain += `\n[${idx + 1}] ${item.title}\n` +
-             `發布單位：${unitInfo}\n`;
+  items.forEach((item, idx) => {
+    const displayTitle = formatCardTitle(item);
+    plain += `${idx + 1}. ${displayTitle}\n`;
+    if (!isGenericSender(item.official_sender, item.department)) {
+      plain += `發布：${item.official_sender}\n`;
+    }
     (item.points || []).forEach(pt => {
       plain += `• ${pt}\n`;
     });
     const normalizedLinks = normalizeItemLinks(item.links || []);
-    if (normalizedLinks.length > 0) {
-      plain += `[相關連結]\n`;
-      normalizedLinks.forEach(lk => {
-        plain += `  - ${lk.label}：${lk.url}\n`;
-      });
-    }
+    normalizedLinks.forEach(lk => {
+      plain += `• ${lk.label}：${lk.url}\n`;
+    });
+    plain += '\n';
   });
 
-  plain += `\n----------------------------------------\n` +
-           `[附件說明] 相關公文 PDF 與通知圖片已夾帶於信件附件，請查閱下載。\n` +
-           `本信件由召集人通報秘書系統自動整理發送。`;
+  if (attCount > 0) {
+    plain += `[夾帶 ${attCount} 個附件，請於下方開啟下載]\n`;
+  }
+  plain += `— ${timeSlotLabel} 竹林召集人通報秘書`;
 
-  return plain;
+  return plain.trim();
 }
 
 function escapeHtml(text) {
