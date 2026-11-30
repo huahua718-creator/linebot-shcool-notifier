@@ -418,6 +418,10 @@
     });
 
     async function initIdentityAndLoad() {
+      const inGasSandbox = location.hostname.indexOf('googleusercontent.com') !== -1 ||
+                           (window.parent !== window);
+      const hasSignedToken = Boolean(INITIAL_UID && INITIAL_TOKEN);
+
       if (LIFF_ID && typeof liff !== 'undefined') {
         try {
           await liff.init({ liffId: LIFF_ID });
@@ -425,7 +429,8 @@
             const prof = await liff.getProfile();
             appState.auth.liffUserId = prof.userId;
             appState.auth.liffDisplayName = prof.displayName;
-          } else if (liff.isInClient()) {
+          } else if (liff.isInClient() && !inGasSandbox && !hasSignedToken) {
+            // 僅在非 GAS iframe 沙盒環境才呼叫 liff.login()，避免 Google usercontent.com 網域跳轉無限迴圈
             liff.login();
             return;
           }

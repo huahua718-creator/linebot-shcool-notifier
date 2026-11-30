@@ -237,9 +237,27 @@ function getCandidateModels() {
 // ==========================
 // 4. LINE Webhook 與 LIFF Web App 入口
 // ==========================
+function parseQueryParamsSafe(queryStr) {
+  const out = {};
+  if (!queryStr) return out;
+  const cleaned = queryStr.toString().replace(/^\?/, '');
+  cleaned.split('&').forEach(pair => {
+    if (!pair) return;
+    const eqIdx = pair.indexOf('=');
+    const k = eqIdx >= 0 ? decodeURIComponent(pair.slice(0, eqIdx)) : decodeURIComponent(pair);
+    const v = eqIdx >= 0 ? decodeURIComponent(pair.slice(eqIdx + 1)) : '';
+    if (k) out[k] = v;
+  });
+  return out;
+}
+
 function doGet(e) {
   const params = (e && e.parameter) ? e.parameter : {};
-  if (params.page === 'member-editor') {
+  // 若從 https://liff.line.me/xxx?uid=... 開啟且 Endpoint 為 GAS，參數會包在 liff.state 內
+  const liffStateParams = params['liff.state'] ? parseQueryParamsSafe(params['liff.state']) : {};
+  const merged = Object.assign({}, liffStateParams, params);
+
+  if (merged.page === 'member-editor') {
     ensureAllSheetSchemas();
     return HtmlService.createTemplateFromFile('MemberTagEditor')
       .evaluate()
@@ -249,18 +267,42 @@ function doGet(e) {
 
   const template = HtmlService.createTemplateFromFile('LiffApp');
   template.liffId = LIFF_ID || '';
-  template.initialUid = params.uid || '';
-  template.initialToken = params.token || '';
-  template.initialTab = params.tab || 'post';
+  template.initialUid = merged.uid || '';
+  template.initialToken = merged.token || '';
+  template.initialTab = merged.tab || 'post';
   return template.evaluate()
     .setTitle('竹林校務通報｜發文與預覽工作台')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
+function handleLiffHttpApi(json) {
+  const actionMap = {
+    resolveLiffContext: args => resolveLiffContext(args[0]),
+    previewAudienceRecipients: args => previewAudienceRecipients(args[0]),
+    submitLiffPost: args => submitLiffPost(args[0], args[1]),
+    updateLiffPost: args => updateLiffPost(args[0], args[1], args[2]),
+    deleteLiffPost: args => deleteLiffPost(args[0], args[1]),
+    generateLiffAiDigestPreview: args => generateLiffAiDigestPreview(args[0])
+  };
+  const fn = actionMap[json.liffApiAction];
+  if (!fn) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown API action' })).setMimeType(ContentService.MimeType.JSON);
+  }
+  try {
+    const result = fn(Array.isArray(json.args) ? json.args : []);
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, data: result })).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message })).setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
 function doPost(e) {
   try {
     const json = JSON.parse(e.postData.contents);
+    if (json && json.liffApiAction) {
+      return handleLiffHttpApi(json);
+    }
     const events = json.events;
     if (!events || events.length === 0) {
       return ContentService.createTextOutput(JSON.stringify({ status: 'ok' })).setMimeType(ContentService.MimeType.JSON);
@@ -2198,17 +2240,28 @@ function verifyUserToken(userId, token) {
 
 function buildLiffPortalUrl(userId, tab) {
   const token = signUserToken(userId);
-  const query = `?uid=${encodeURIComponent(userId)}&token=${encodeURIComponent(token)}&tab=${encodeURIComponent(tab || 'post')}`;
-  if (LIFF_ID) {
-    return `https://liff.line.me/${LIFF_ID}${query}`;
-  }
+  let webUrl = '';
   try {
-    const webUrl = ScriptApp.getService().getUrl();
-    if (webUrl) {
-      return `${webUrl}?page=liff&uid=${encodeURIComponent(userId)}&token=${encodeURIComponent(token)}&tab=${encodeURIComponent(tab || 'post')}`;
-    }
+    webUrl = ScriptApp.getService().getUrl() || '';
   } catch (e) {
-    // 尚未部署或測試環境略過
+    webUrl = '';
+  }
+
+  const params = [
+    `uid=${encodeURIComponent(userId)}`,
+    `token=${encodeURIComponent(token)}`,
+    `tab=${encodeURIComponent(tab || 'post')}`
+  ];
+  if (webUrl) {
+    params.push(`gasUrl=${encodeURIComponent(webUrl)}`);
+  }
+
+  if (LIFF_ID) {
+    params.push(`liffId=${encodeURIComponent(LIFF_ID)}`);
+    return `https://liff.line.me/${LIFF_ID}?${params.join('&')}`;
+  }
+  if (webUrl) {
+    return `${webUrl}?page=liff&${params.join('&')}`;
   }
   return '';
 }
