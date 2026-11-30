@@ -12,14 +12,25 @@ linebot-school-notifier/
 ├── linebot_school_template.xlsx   # Google 試算表範本（含教師通訊錄、原始日誌、派報紀錄）
 ├── src/
 │   ├── Code.gs                    # Google Apps Script (GAS) 核心程式碼（Webhook、派報、LIFF API、試算表選單）
-│   ├── LiffApp.html               # LINE LIFF 發文、指定發送對象與預覽修改網頁介面
-│   └── MemberTagEditor.html       # Google 試算表「Member / 教師身分標籤編輯器」側邊欄介面
+│   ├── LiffApp.html               # LINE LIFF 發文與預覽修改介面（GAS Web App 備援版）
+│   └── MemberTagEditor.html       # Google 試算表「教師身分標籤編輯器（直寫 D 欄）」側邊欄介面
 ├── docs/
+│   ├── AI_DEPLOYMENT_SPEC.md      # ★ 給他校教師與 AI 助理使用的完整快速部署規格書
+│   ├── liff.html                  # ★ LINE LIFF 正式前端頁面（搭配 GitHub Pages，避開 GAS iframe 問題）
 │   ├── message_schema.md          # 訊息欄位規格、連續圖文關聯邏輯與篩選準則
 │   └── system_architecture.md     # 系統架構評估與序列圖
 └── templates/
     └── email_digest_preview.html  # 派發給老師的 HTML 郵件版型預覽
 ```
+
+---
+
+## 🤖 給他校教師：搭配 AI 助理快速部署（最快 10 分鐘上線）
+
+如果您是其他學校的老師或資訊組同仁，只需 **Fork 本專案** 或下載程式碼後，將整份專案交給您的 AI 程式助理（如 Antigravity、Gemini、Claude、ChatGPT），並貼上下方指令即可請 AI 協助完成客製化與部署：
+
+> **複製給 AI 的部署指令範本：**
+> 「請先完整閱讀專案中的 [`docs/AI_DEPLOYMENT_SPEC.md`](docs/AI_DEPLOYMENT_SPEC.md) 規格書與 [`src/Code.gs`](src/Code.gs)。我想將這套學校通報系統部署到我們學校（校名：`【填入貴校名稱】`，學校信箱網域：`【例如 @xxsh.edu.tw】`），請幫我客製化校名文案，並一步步引導或透過工具幫我完成 Google 試算表、Apps Script (GAS)、GitHub Pages LIFF 與 LINE Developers 設定。」
 
 ---
 
@@ -79,18 +90,19 @@ linebot-school-notifier/
 
 ---
 
-### 步驟 6：至 LINE Developers 設定 Webhook
-1. 前往 [LINE Developers Console](https://developers.line.biz/)，點入您的 Messaging API Channel。
+### 步驟 6：至 LINE Developers 設定 Webhook 與 LIFF（含 GitHub Pages）
+1. 前往 [LINE Developers Console](https://developers.line.biz/)，點入您的 **Messaging API** Channel。
 2. 切換至 **「Messaging API」** 標籤頁：
-   - 找到 **Webhook URL**，將步驟 5 複製的網頁應用程式網址貼上，點擊 **Update**。
-   - 開啟 **Use webhook** 開關（轉為綠色開啟狀態）。
-   - 點擊 **Verify** 按鈕，若顯示 `Success` 表示連線正常。
+   - 找到 **Webhook URL**，將步驟 5 複製的 GAS 網頁應用程式網址貼上，點擊 **Update**。
+   - 開啟 **Use webhook** 開關，點擊 **Verify** 確認顯示 `Success`。
 3. 往下拉找到 **LINE Official Account features**：
-   - 點選進入 LINE Official Account Manager（LINE 官方帳號管理後台）。
-   - 在「回應設定」中：
-     - **聊天回應模式**：選擇「Bot (聊天機器人)」。
-     - **自動回應訊息**：關閉（避免機器人在群組任意亂回覆）。
-     - **加入群組或多人聊天室**：開啟「允許加入群組」。
+   - 進入 LINE Official Account Manager，於「回應設定」中將聊天回應模式設為 **「Bot」**、關閉自動回應訊息，並開啟 **「允許加入群組」**。
+4. **設定 LIFF 發文工作台（建議搭配免費 GitHub Pages，避開 GAS iframe 跳轉問題）**：
+   - 到您的 GitHub Repo 開啟 **Settings ➡️ Pages**：Source 選 `Deploy from a branch`，Branch 選 `main`、資料夾選 **`/docs`** ➡️ **Save**，取得網址 `https://<帳號>.github.io/<Repo名稱>/liff.html`。
+   - 回到 LINE Developers **同一個 Provider** 底下的 **LINE Login** Channel（若無請新建一個並切換為 **Published**）：
+     - **`LINE Login` 分頁 ➡️ `Callback URL`**：填入上述 GitHub Pages 網址。
+     - **`LIFF` 分頁 ➡️ Add**：Size 選 `Full`、Endpoint URL 填入上述 GitHub Pages 網址、Scopes 勾選 `profile` 與 `openid`、Bot link feature 選 `On (Aggressive)`。
+   - 將產生的 **LIFF ID** 填回步驟 4 的 GAS 指令碼屬性 `LIFF_ID`。
 
 ---
 
@@ -161,24 +173,19 @@ linebot-school-notifier/
 
 ---
 
-## 👥 群組發言人與處室單位對照表：`Member_Directory`
+## 👥 單一教師與群組發言人主檔：`Teacher_List`（D 欄統一管理身分）
 
-為了解決「群組發言人為個人 LINE 暱稱（如黃怡瑜 Lia、曉光老師），若文字未提處室，老師可能不清楚是哪個處室的公務」問題，系統提供 **發言人 ID 自動建檔與單位名義發文** 機制：
+為減少多張試算表的維護成本，本系統已將原本的「群組發言人名冊」與「教師通訊錄」完全整併至 **`Teacher_List`** 單一主檔：
 
-### 1. 自動建檔機制：
-- 只要有任何人在群組發言，機器人會立即記錄其 `user_id`（LINE User ID）與 `display_name`（LINE 暱稱）。
-- 若為新發言人，系統會**自動在 `Member_Directory` 工作表新增一列**，管理員只需至試算表補填「所屬處室」與「職稱」即可！
+### 1. 自動建檔與整併機制：
+- 只要有任何人在「召集人群組」發言，系統會自動透過 `user_id`（LINE User ID）比對 `Teacher_List` 的 F 欄。
+- 若為尚未建檔之新發言人，會自動追加至 `Teacher_List`（先設 `接收通知 = FALSE` 待補 Email）；教師後續自助綁定 Email 時會依 UID 自動合併同一列，不會重複建檔。
+- 若舊版試算表曾有 `Member_Directory` 分頁，可透過試算表選單 **`竹林通報管理` ➡️ `整併舊 Member_Directory 至 Teacher_List`** 一鍵匯入。
 
-### 2. 欄位架構說明：
-| 欄位 A (LINE User ID) | 欄位 B (LINE 暱稱) | 欄位 C (處室單位) | 欄位 D (職稱) | 欄位 E (官方發文代表名稱) | 欄位 F (最後發言時間) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `U1001a1b2...` | 黃怡瑜 Lia | 教務處 | 試務/教學組 | 教務處 (黃怡瑜老師) | 2026-11-04 14:51:30 |
-| `U2002b2c3...` | 曉光老師 | 學務處 | 體育衛生組長 | 學務處體衛組 (曉光老師) | 2026-11-04 13:46:10 |
-| `U3003c3d4...` | 鄭明珠 | 教務處 | 設備幹事 | 教務處課務組 (鄭明珠同仁) | 2026-11-03 08:22:00 |
-
-### 3. 以單位名義發文效果：
-- 彙整派報時，Gemini AI 會自動判讀：若文字未自帶單位，直接連結該發言者的處室，以單位名義起頭（例如標題自動擬定為：`【教務處公告】115-1 第二次段考範圍通知確認`）。
-- 管理員亦可在手機私訊點選 **【👥 人員名冊】**，隨時掌握目前已登記的發言人與尚未設定單位的名單！
+### 2. D 欄身分標籤與智慧分眾規則：
+- 在 **D 欄 (`科別/處室/身分標籤`)** 可填寫多個身分並以頓號 `、` 或逗號 `,` 分隔（例：`教務主任, 自然科`、`高一忠導師, 數學科`）。
+- 彙整派報時，系統會以 D 欄第一項標籤作為處室代表發文（如 `【教務處公告】...`）。
+- 進行分眾發送時，支援年級導師智慧整併：D 欄填寫 `高一忠導師`、`高一孝導師` 等各班導師，在 LIFF 選擇 **`全高一導師`** 即可一鍵對全高一導師精準發送（同理支援高二、高三、國一～國三及 `全體導師`）。
 
 ---
 
