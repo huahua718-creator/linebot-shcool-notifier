@@ -2,7 +2,7 @@
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
-  <title>竹林校務通報｜LIFF 發文與預覽修改工作台</title>
+  <title>校務通報｜LIFF 發文與預覽修改工作台</title>
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <style>
     * { box-sizing: border-box; }
@@ -275,7 +275,7 @@
 <body>
 
   <div class="topbar">
-    <h1>竹林校務通報｜LIFF 發文與預覽工作台</h1>
+    <h1>校務通報｜LIFF 發文與預覽工作台</h1>
     <div class="user-pill" id="userStatusBar">
       <span>正在識別身分中...</span>
     </div>
@@ -516,7 +516,7 @@
 
       const tags = (appState.audience.tags || []).filter(t => !q || t.tag.toLowerCase().includes(q));
       if (tags.length === 0) {
-        grid.innerHTML = '<div class="hint">尚無符合的職稱或身分標籤（請管理員至試算表「竹林通報管理 > Member 標籤編輯器」新增）</div>';
+        grid.innerHTML = '<div class="hint">尚無符合的職稱或身分標籤（請管理員至試算表「校務通報管理 > 教師身分標籤編輯器」新增）</div>';
         return;
       }
 

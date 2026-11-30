@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>竹林校務通報｜LIFF 發文與預覽工作台</title>
+  <title>校務通報｜LIFF 發文與預覽工作台</title>
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <style>
     * { box-sizing: border-box; }
@@ -235,7 +235,7 @@
 <body>
 
   <div class="topbar">
-    <h1>竹林校務通報｜LIFF 發文與預覽工作台</h1>
+    <h1>校務通報｜LIFF 發文與預覽工作台</h1>
     <div class="user-pill" id="userStatusBar">
       <span>正在初始化 LINE LIFF 身分...</span>
     </div>
@@ -376,11 +376,11 @@
     }
 
     const urlParams = getAllUrlParams();
-    const RESOLVED_LIFF_ID = urlParams.liffId || DEFAULT_LIFF_ID || localStorage.getItem('ZHULIN_LIFF_ID') || '';
-    let RESOLVED_GAS_URL = urlParams.gasUrl || DEFAULT_GAS_URL || localStorage.getItem('ZHULIN_GAS_URL') || '';
+    const RESOLVED_LIFF_ID = urlParams.liffId || DEFAULT_LIFF_ID || localStorage.getItem('SCHOOL_LIFF_ID') || '';
+    let RESOLVED_GAS_URL = urlParams.gasUrl || DEFAULT_GAS_URL || localStorage.getItem('SCHOOL_GAS_URL') || '';
 
-    if (urlParams.liffId) localStorage.setItem('ZHULIN_LIFF_ID', urlParams.liffId);
-    if (urlParams.gasUrl) localStorage.setItem('ZHULIN_GAS_URL', urlParams.gasUrl);
+    if (urlParams.liffId) localStorage.setItem('SCHOOL_LIFF_ID', urlParams.liffId);
+    if (urlParams.gasUrl) localStorage.setItem('SCHOOL_GAS_URL', urlParams.gasUrl);
 
     const appState = {
       auth: {
@@ -446,7 +446,7 @@
         return showToast('請貼上正確的 Google Apps Script Web App 網址');
       }
       RESOLVED_GAS_URL = val;
-      localStorage.setItem('ZHULIN_GAS_URL', val);
+      localStorage.setItem('SCHOOL_GAS_URL', val);
       document.getElementById('setupGasCard').classList.add('hidden');
       refreshContext();
     }

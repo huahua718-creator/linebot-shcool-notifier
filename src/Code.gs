@@ -34,7 +34,7 @@ function isUserAdmin(userId) {
 function onOpen(e) {
   try {
     const ui = SpreadsheetApp.getUi();
-    ui.createMenu('竹林通報管理')
+    ui.createMenu('校務通報管理')
       .addItem('教師身分標籤編輯器（寫入 D 欄）', 'openMemberTagEditor')
       .addItem('檢查 / 補齊資料表欄位', 'ensureAllSheetSchemas')
       .addItem('整併舊 Member_Directory 至 Teacher_List', 'runMigrateMemberDirectoryDialog')
@@ -118,7 +118,7 @@ function testSendEmailToAdmin() {
         department: '教務處',
         category: '教務與段考',
         title: '【教務處】115-1 第二次段考範圍核對',
-        official_sender: '教務處教學組 (黃怡瑜老師)',
+        official_sender: '教務處教學組 (林組長)',
         points: [
           '各科範圍表已擬定，請召集人與任課老師核對內容',
           '無疑義將於今日下午正式公告全校'
@@ -149,7 +149,7 @@ function testSendEmailToAdmin() {
   try {
     GmailApp.sendEmail(adminEmail, subject, plainText, {
       htmlBody: htmlBody,
-      name: '竹林召集人通報秘書'
+      name: '校務通報秘書'
     });
     console.log(`【測試信發送成功！】已寄至：${adminEmail}，無任何亂碼問號！`);
   } catch (err) {
@@ -163,7 +163,7 @@ function testGeminiApi() {
 
   const mockMessages = [
     {
-      sender: '教務處教學組 (黃怡瑜 Lia 老師)',
+      sender: '教務處教學組 (林組長)',
       department: '教務處',
       type: 'text',
       content: '@All 各位老師大家好，附件為 115-1 第二次段考範圍通知，煩請協助確認內容，若沒問題今天下午正式公告全校。',
@@ -272,7 +272,7 @@ function doGet(e) {
   template.initialToken = merged.token || '';
   template.initialTab = merged.tab || 'post';
   return template.evaluate()
-    .setTitle('竹林校務通報｜發文與預覽工作台')
+    .setTitle('校務通報｜發文與預覽工作台')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
@@ -855,7 +855,7 @@ function sendPreviewEmailToAdmin(rawSheet, adminEmail) {
     GmailApp.sendEmail(adminEmail, subject, plainText, {
       htmlBody: htmlBody,
       attachments: attachments,
-      name: '竹林召集人通報秘書 (預覽)'
+      name: '校務通報秘書 (預覽)'
     });
     return `預覽信已成功發送至您的信箱：\n${adminEmail}\n\n請開啟手機 Gmail 查看排版，確認無誤後點擊【確認寄出】！`;
   } catch (err) {
@@ -1040,12 +1040,12 @@ function bindTeacherProfile(sheet, userId, displayName, nameInput, emailInput) {
 
 function sendWelcomeAndBindingPrompt(replyToken, displayName, boundProfile, userId) {
   if (boundProfile) {
-    const welcomeBackText = `您好 ${boundProfile.name} 老師！歡迎回到「竹林召集人通報秘書」！\n\n` +
+    const welcomeBackText = `您好 ${boundProfile.name} 老師！歡迎回到「校務通報秘書」！\n\n` +
                             `您目前已綁定通知信箱：\n${boundProfile.email}\n\n` +
                             `若需修改接收信箱，請直接點擊下方【修改Email】！`;
     replyForUser(replyToken, userId, boundProfile, welcomeBackText);
   } else {
-    const welcomeText = `您好 ${displayName} 老師！歡迎加入「竹林召集人通報秘書」！\n\n` +
+    const welcomeText = `您好 ${displayName} 老師！歡迎加入「校務通報秘書」！\n\n` +
                         `本系統每日於 12:00 與 16:00 自動彙整召集人群組之重要行政公文、段考範圍與活動調移，派送至全體同仁信箱。\n\n` +
                         `[請先進行身分綁定]：\n` +
                         `請直接依照下方範例格式回覆您的「姓名」與「公務Email」：\n` +
@@ -1323,7 +1323,7 @@ ${JSON.stringify(promptRows)}
 2. 【極簡高密度摘要原則（老師不點開信件即可直接預覽重點）】：
    - title：請用「【處室】簡短核心動作/主題」格式（例：【總務處】今日14:30整理導師室冰箱），務必精簡，去掉「公告」、「相關事宜」、「注意事項與時程」等冗贅尾字。
    - points：每則 1～3 點，每點盡量控制在 25 字以內，直接列出「時間、地點、對象、具體要求、截止期限」；絕不重複標題已出現的詞，嚴禁寫「請各位老師留意」、「煩請協助轉知」等客套廢話。
-   - official_sender：若能辨識具體承辦人姓名請填入（如「黃怡瑜老師」）；若無具體姓名，直接填處室名稱即可，嚴禁填寫「學校行政」、「行政同仁」等無意義代稱。
+   - official_sender：若能辨識具體承辦人姓名請填入（如「林老師」）；若無具體姓名，直接填處室名稱即可，嚴禁填寫「學校行政」、「行政同仁」等無意義代稱。
    - summary：用 25 字以內簡述各則主題，禁止出現「今日召集人群組訊息包含 N 則...」、「提醒相關事宜」等 AI 套話。
 3. 【處室單位名義連結】：
    - 若訊息發布者的文字未自帶單位名稱，請連結其後端對應的處室單位（如「教務處」、「學務處」、「總務處」、「人事室」）。
@@ -1501,7 +1501,7 @@ function getMemberDirectorySummary(teacherSheet) {
   return `【全校教師與群組人員名冊 (Teacher_List)】\n` +
          `總計 ${total} 位（已綁定 LINE：${boundCount} 位；待設定 D 欄身分：${unsetDeptCount} 位）：\n\n` +
          `${listStr}${moreNote}\n\n` +
-         `提示：可直接在試算表「Teacher_List」D 欄填寫身分標籤（如：自然科、高一導師），或使用試算表選單「竹林通報管理 > 教師身分標籤編輯器」！`;
+         `提示：可直接在試算表「Teacher_List」D 欄填寫身分標籤（如：自然科、高一導師），或使用試算表選單「校務通報管理 > 教師身分標籤編輯器」！`;
 }
 
 // ==========================
@@ -1602,7 +1602,7 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
   } else {
     let teacherMenuText = '';
     if (boundProfile) {
-      teacherMenuText = `【竹林召集人通報秘書・同仁專區】\n` +
+      teacherMenuText = `【校務通報秘書・同仁專區】\n` +
                         `您好 ${boundProfile.name} 老師！\n\n` +
                         `您目前已完成身分綁定：\n` +
                         `• 通知信箱：${boundProfile.email}\n` +
@@ -1615,7 +1615,7 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
                         `• 修改Email：更換您的公務通知接收信箱\n` +
                         `• 我的ID (!id)：查詢個人 LINE User ID`;
     } else {
-      teacherMenuText = `【竹林召集人通報秘書・同仁專區】\n` +
+      teacherMenuText = `【校務通報秘書・同仁專區】\n` +
                         `您好 ${rawSenderName} 老師！\n\n` +
                         `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 精準派送至目標同仁信箱。\n` +
                         `${liffLine}\n` +
@@ -1757,12 +1757,12 @@ function generateHtmlEmail(timeSlotLabel, digest, attachmentCount) {
   <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>竹林校務通報</title>
+  <title>校務通報</title>
 </head>
 <body style="margin: 0; padding: 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Microsoft JhengHei', sans-serif; color: #1e293b; -webkit-font-smoothing: antialiased;">
   <div style="max-width: 680px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0;">
     <div style="background-color: #1e3a8a; color: #ffffff; padding: 12px 16px; font-size: 14px; font-weight: bold;">
-      竹林校務通報 ｜ ${escapeHtml(dateStr)} ${escapeHtml(slotDisplay)} (共 ${items.length} 則)
+      校務通報 ｜ ${escapeHtml(dateStr)} ${escapeHtml(slotDisplay)} (共 ${items.length} 則)
     </div>
 
     <div style="padding: 16px;">
@@ -1808,7 +1808,7 @@ function generatePlainTextEmail(timeSlotLabel, digest, attachmentCount) {
   if (attCount > 0) {
     plain += `[夾帶 ${attCount} 個附件，請於下方開啟下載]\n`;
   }
-  plain += `— ${timeSlotLabel} 竹林召集人通報秘書`;
+  plain += `— ${timeSlotLabel} 校務通報秘書`;
 
   return plain.trim();
 }
@@ -2199,7 +2199,7 @@ function sendTargetedDigests(timeSlotLabel, approvedItems, pendingRows, activeTe
     GmailApp.sendEmail(bucket.emails.join(','), subject, plainText, {
       htmlBody: htmlBody,
       attachments: attachments,
-      name: '竹林召集人通報秘書'
+      name: '校務通報秘書'
     });
 
     totalRecipientsReached += bucket.emails.length;
