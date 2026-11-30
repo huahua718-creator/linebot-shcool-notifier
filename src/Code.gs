@@ -12,6 +12,7 @@ const GEMINI_API_KEY = SCRIPT_PROPERTIES.getProperty('GEMINI_API_KEY');
 const DRIVE_FOLDER_ID = SCRIPT_PROPERTIES.getProperty('DRIVE_FOLDER_ID'); // 存放圖片與PDF的Drive資料夾ID
 const ADMIN_USER_ID = SCRIPT_PROPERTIES.getProperty('ADMIN_USER_ID');     // 管理員 LINE User ID (選填)
 const TARGET_GROUP_ID = SCRIPT_PROPERTIES.getProperty('TARGET_GROUP_ID'); // 指定監聽的群組ID (選填)
+const LIFF_ID = SCRIPT_PROPERTIES.getProperty('LIFF_ID');                 // LINE LIFF ID (選填，供LIFF發文預覽介面使用)
 
 const SHEET_RAW = 'Raw_Messages';           // 原始接收訊息表
 const SHEET_TEACHERS = 'Teacher_List';      // 教師Email通訊錄
@@ -25,6 +26,73 @@ function getActiveGeminiApiKey() {
 function isUserAdmin(userId) {
   if (!ADMIN_USER_ID) return false;
   return userId === ADMIN_USER_ID;
+}
+
+// ==========================
+// 1-1. Google 試算表擴充功能選單與資料表欄位自動升級
+// ==========================
+function onOpen(e) {
+  try {
+    const ui = SpreadsheetApp.getUi();
+    ui.createMenu('竹林通報管理')
+      .addItem('Member / 教師身分標籤編輯器', 'openMemberTagEditor')
+      .addItem('檢查 / 補齊資料表欄位', 'ensureAllSheetSchemas')
+      .addSeparator()
+      .addItem('查看 LIFF / Web App 網址設定', 'showLiffSetupDialog')
+      .addItem('立即測試寄信給管理員', 'testSendEmailToAdmin')
+      .addToUi();
+  } catch (err) {
+    console.warn('onOpen 初始化選單略過（非試算表UI環境）: ' + err.message);
+  }
+}
+
+function openMemberTagEditor() {
+  ensureAllSheetSchemas();
+  const html = HtmlService.createTemplateFromFile('MemberTagEditor')
+    .evaluate()
+    .setTitle('Member / 教師身分標籤編輯器')
+    .setWidth(420);
+  SpreadsheetApp.getUi().showSidebar(html);
+}
+
+function ensureAllSheetSchemas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) return '找不到作用中的試算表。';
+
+  let rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) {
+    rawSheet = initRawSheet(ss);
+  } else if (rawSheet.getLastColumn() < 14 || String(rawSheet.getRange(1, 14).getValue() || '').trim() === '') {
+    rawSheet.getRange(1, 14).setValue('發送對象 (target_audience)');
+  }
+
+  let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  if (!teacherSheet) {
+    teacherSheet = initTeacherSheet(ss);
+  } else if (teacherSheet.getLastColumn() < 9 || String(teacherSheet.getRange(1, 9).getValue() || '').trim() === '') {
+    teacherSheet.getRange(1, 9).setValue('職稱/身分標籤 (Role_Tags)');
+  }
+
+  let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  if (!memberSheet) {
+    initMemberSheet(ss);
+  }
+
+  return '資料表欄位檢查與補齊完成！（已包含 Role_Tags 與 target_audience 欄位）';
+}
+
+function showLiffSetupDialog() {
+  let webAppUrl = '';
+  try {
+    webAppUrl = ScriptApp.getService().getUrl() || '';
+  } catch (e) {
+    webAppUrl = '';
+  }
+  const msg = `【LIFF / Web App 部署參考】\n\n` +
+              `1. Web App 網址（可設為 LINE Developers > LIFF > Endpoint URL）：\n${webAppUrl || '(尚未部署為 Web App，請點右上角 部署 > 新增部署)'}\n\n` +
+              `2. 目前指令碼屬性 LIFF_ID：\n${LIFF_ID || '(尚未設定，系統將自動改用 Web App 個人化授權網址)'}\n\n` +
+              `提示：在 Apps Script 專案中建立名為 "LiffApp" 與 "MemberTagEditor" 的 HTML 檔案後重新部署即可使用！`;
+  SpreadsheetApp.getUi().alert('LIFF 與 Web App 設定資訊', msg, SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
 // ==========================
@@ -167,8 +235,29 @@ function getCandidateModels() {
 }
 
 // ==========================
-// 4. LINE Webhook 接收端
+// 4. LINE Webhook 與 LIFF Web App 入口
 // ==========================
+function doGet(e) {
+  const params = (e && e.parameter) ? e.parameter : {};
+  if (params.page === 'member-editor') {
+    ensureAllSheetSchemas();
+    return HtmlService.createTemplateFromFile('MemberTagEditor')
+      .evaluate()
+      .setTitle('Member / 教師身分標籤編輯器')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  }
+
+  const template = HtmlService.createTemplateFromFile('LiffApp');
+  template.liffId = LIFF_ID || '';
+  template.initialUid = params.uid || '';
+  template.initialToken = params.token || '';
+  template.initialTab = params.tab || 'post';
+  return template.evaluate()
+    .setTitle('竹林校務通報｜發文與預覽工作台')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
 function doPost(e) {
   try {
     const json = JSON.parse(e.postData.contents);
@@ -237,7 +326,8 @@ function doPost(e) {
         payload.driveFileUrl,
         sessionGroupId,
         false,
-        ''
+        '',
+        'ALL'
       ]);
     }
 
@@ -544,8 +634,10 @@ function handleDirectPostSubmission(event, userId, rawSenderName, message, times
     payload.driveFileUrl,
     sessionGroupId,
     false,
-    'DIRECT_POST'
+    'DIRECT_POST',
+    'ALL'
   ]);
+  clearReviewCache();
 
   const detectedUrls = extractUrlsFromText(payload.textContent);
   const urlNote = detectedUrls.length > 0
@@ -563,7 +655,7 @@ function handleDirectPostSubmission(event, userId, rawSenderName, message, times
          `• 發布身分：${senderInfo.officialSender}\n` +
          `• 收錄內容：${snippet}${urlNote}\n\n` +
          `本文章已排入下一次定時派報（每日 12:00 / 16:00），時間到將自動彙整寄出！\n` +
-         `您可點擊下方【預覽信件】確認報告內容，或再次點選【發布公告】補充文字或圖片附件。`;
+         `您可點擊下方【預覽信件】確認報告內容，或點擊【開啟LIFF發文】指定發送對象或修改內容。`;
 }
 
 // ==========================
@@ -579,7 +671,9 @@ function getOrBuildReviewDigest(rawSheet) {
   const idsKey = 'ACTIVE_REVIEW_IDS';
   const summaryKey = 'ACTIVE_REVIEW_SUMMARY';
 
-  const currentPendingIds = pendingRows.map(r => r.messageId).join(',');
+  const currentPendingIds = pendingRows
+    .map(r => `${r.rowIndex}:${r.messageId}:${r.content}:${r.targetAudience || 'ALL'}`)
+    .join('|');
   const cachedJson = SCRIPT_PROPERTIES.getProperty(cacheKey);
   const cachedIds = SCRIPT_PROPERTIES.getProperty(idsKey);
   let previousState = [];
@@ -590,7 +684,7 @@ function getOrBuildReviewDigest(rawSheet) {
     } catch (e) { previousState = []; }
   }
 
-  // 若無新訊息且已有快取，直接沿用快取（保留管理員的剔除/保留設定且省額度）
+  // 若待處理訊息內容與對象無異動且已有快取，沿用快取（保留管理員剔除設定並節省 API 額度）
   if (previousState.length > 0 && cachedIds === currentPendingIds) {
     return {
       pendingRows: pendingRows,
@@ -599,7 +693,7 @@ function getOrBuildReviewDigest(rawSheet) {
     };
   }
 
-  // 重新分析並整合網址，同時保留管理員先前的剔除狀態
+  // 重新分析並整合網址與目標對象，同時保留管理員先前的剔除狀態
   const digestResult = analyzeAndSummarizeWithGemini(pendingRows);
   const rawItems = digestResult.items || [];
 
@@ -611,8 +705,10 @@ function getOrBuildReviewDigest(rawSheet) {
       category: item.category || '公務通知',
       title: item.title,
       official_sender: item.official_sender || item.sender || '行政同仁',
+      source_rows: item.source_rows || [],
       points: item.points || [],
       links: item.links || [],
+      target_audience: normalizeTargetAudienceList(item.target_audience),
       included: existing ? existing.included : true
     };
   });
@@ -632,7 +728,7 @@ function getOrBuildReviewDigest(rawSheet) {
 function buildPreviewMessage(rawSheet, isAdmin) {
   const reviewData = getOrBuildReviewDigest(rawSheet);
   if (reviewData.pendingRows.length === 0) {
-    return '目前試算表中【無任何待處理新訊息】，暫無可預覽之信件內容。\n（您可點擊下方【發布公告】直接投稿文章到下一期報表！）';
+    return '目前試算表中【無任何待處理新訊息】，暫無可預覽之信件內容。\n（您可點擊下方【發布公告】或【開啟LIFF發文】直接投稿文章到下一期報表！）';
   }
   if (!reviewData.items || reviewData.items.length === 0) {
     return '目前累積的訊息經 AI 判讀皆屬「召集人內部事項」，預計略過不寄信。';
@@ -649,6 +745,10 @@ function formatPreviewText(items, summary, isAdmin) {
     if (!isAdmin && !it.included) return;
     const statusIcon = it.included ? '[發送]' : '[剔除不發]';
     if (it.included) activeCount++;
+    const audienceList = normalizeTargetAudienceList(it.target_audience);
+    const audienceLine = !isAllAudience(audienceList)
+      ? `\n    對象：指定發送【${audienceList.join('、')}】`
+      : '';
     const linksPreview = (it.links && it.links.length > 0)
       ? `\n    網址：${it.links.map(l => l.url).join(' 、 ')}`
       : '';
@@ -656,7 +756,7 @@ function formatPreviewText(items, summary, isAdmin) {
       ? it.official_sender
       : `${it.department} (${it.official_sender})`;
     listStr += `\n[${it.index}] ${isAdmin ? statusIcon + ' ' : ''}${it.title}\n` +
-               `    單位：${senderInfo}\n` +
+               `    單位：${senderInfo}${audienceLine}\n` +
                `    摘要：${(it.points[0] || '').substring(0, 35)}...${linksPreview}\n`;
   });
 
@@ -678,12 +778,12 @@ function formatPreviewText(items, summary, isAdmin) {
            `• 輸入「保留 1」可重新納入發送\n\n` +
            `審核完成後，請點擊下方：\n` +
            `• 【試寄給我】：先寄一封到您信箱看版面\n` +
-           `• 【確認寄出】：正式發信給全體老師！`;
+           `• 【確認寄出】：正式發信給指定老師！`;
   }
 
   return header +
-         `以上公告預計於每日 12:00 / 16:00 自動整理派送至全體教師信箱。\n` +
-         `如需新增公告文章，請點擊下方【發布公告】！`;
+         `以上公告預計於每日 12:00 / 16:00 自動整理派送至指定教師信箱。\n` +
+         `如需修改已投稿訊息或調整發送對象，請點擊下方【開啟LIFF發文】！`;
 }
 
 function toggleReviewItem(index, action) {
@@ -754,29 +854,24 @@ function executeApprovedDigest(rawSheet, teacherSheet) {
     return '所有項目皆已被管理員剔除或為召集人內部事項，本次不寄發信件。';
   }
 
-  const digestData = { summary: reviewData.summary, items: approvedItems };
-  const attachments = collectAttachments(reviewData.pendingRows);
-  const htmlBody = generateHtmlEmail('即時通報', digestData, attachments.length);
-  const plainText = generatePlainTextEmail('即時通報', digestData, attachments.length);
-  const recipients = getTeacherEmailList(teacherSheet);
+  const ss = rawSheet.getParent();
+  const memberSheet = ss ? ss.getSheetByName(SHEET_MEMBERS) : null;
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
 
-  if (recipients.length === 0) {
+  if (activeTeachers.length === 0) {
     return '派報中斷：Teacher_List 工作表中沒有啟用 (TRUE) 的教師 Email！';
   }
 
-  const subject = buildDigestSubject('即時', approvedItems);
-
   try {
-    GmailApp.sendEmail(recipients.join(','), subject, plainText, {
-      htmlBody: htmlBody,
-      attachments: attachments,
-      name: '竹林召集人通報秘書'
-    });
+    const dispatchStats = sendTargetedDigests('即時', approvedItems, reviewData.pendingRows, activeTeachers, reviewData.summary);
+    if (dispatchStats.totalRecipientsReached === 0) {
+      return '派報完成提醒：沒有教師符合本次指定發送對象條件，未實際寄出信件。';
+    }
 
     clearReviewCache();
     markRowsAsProcessed(rawSheet, reviewData.pendingRows, 'ADMIN_APPROVED_SENT');
 
-    return `【派報完成！】已成功將 ${approvedItems.length} 則經您審核確認之公務通報發送給全體 ${recipients.length} 位老師！`;
+    return `【派報完成！】已成功將 ${approvedItems.length} 則經您審核確認之公務通報精準發送給 ${dispatchStats.totalRecipientsReached} 位目標教師！（共寄出 ${dispatchStats.emailBatchesSent} 組分眾批次）`;
   } catch (e) {
     return `寄件失敗：${e.message}`;
   }
@@ -803,7 +898,8 @@ function getPendingRows(rawSheet) {
         fileId: data[r][8],
         fileUrl: data[r][9],
         groupId: data[r][10],
-        sourceNote: data[r][12] === 'DIRECT_POST' ? '私訊投稿(必收錄)' : '群組訊息'
+        sourceNote: data[r][12] === 'DIRECT_POST' ? '私訊投稿(必收錄)' : '群組訊息',
+        targetAudience: (data[r][13] || 'ALL').toString().trim() || 'ALL'
       });
     }
   }
@@ -967,27 +1063,19 @@ function processAndSendDigest(timeSlotLabel) {
     return;
   }
 
-  const digestData = { summary: summary, items: approvedItems };
-  const attachments = collectAttachments(pendingRows);
-  const htmlBody = generateHtmlEmail(timeSlotLabel, digestData, attachments.length);
-  const plainText = generatePlainTextEmail(timeSlotLabel, digestData, attachments.length);
-  const recipients = getTeacherEmailList(teacherSheet);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
 
-  if (recipients.length === 0) {
+  if (activeTeachers.length === 0) {
     notifyAdmin('[警告] 派報中斷：Teacher_List 工作表中沒有啟用 (TRUE) 的教師 Email！');
     return;
   }
 
-  const subject = buildDigestSubject(timeSlotLabel, approvedItems);
-
   try {
-    GmailApp.sendEmail(recipients.join(','), subject, plainText, {
-      htmlBody: htmlBody,
-      attachments: attachments,
-      name: '竹林召集人通報秘書'
-    });
+    const dispatchStats = sendTargetedDigests(timeSlotLabel, approvedItems, pendingRows, activeTeachers, summary);
+    const totalAttachments = collectAttachments(pendingRows).length;
 
-    if (digestSheet) {
+    if (digestSheet && dispatchStats.totalRecipientsReached > 0) {
       digestSheet.appendRow([
         `DIG-${Utilities.formatDate(new Date(), 'GMT+8', 'yyyyMMdd-HHmm')}`,
         new Date(),
@@ -995,14 +1083,14 @@ function processAndSendDigest(timeSlotLabel) {
         approvedItems.map(it => it.department || it.category).join('、'),
         approvedItems[0].title,
         summary,
-        attachments.length,
-        recipients.length,
+        totalAttachments,
+        dispatchStats.totalRecipientsReached,
         'SUCCESS'
       ]);
     }
 
     clearReviewCache();
-    notifyAdmin(`[派報完成] 已完成 [${timeSlotLabel}] 訊息派報，共發布 ${approvedItems.length} 則公務公告，發送給 ${recipients.length} 位老師！`);
+    notifyAdmin(`[派報完成] 已完成 [${timeSlotLabel}] 訊息派報，共發布 ${approvedItems.length} 則公務公告，精準寄給 ${dispatchStats.totalRecipientsReached} 位老師（共 ${dispatchStats.emailBatchesSent} 組對象）！`);
   } catch (e) {
     console.error('Gmail 寄送失敗: ' + e.message);
     notifyAdmin(`[錯誤] 寄發 Email 失敗：${e.message}`);
@@ -1082,10 +1170,11 @@ function enrichDigestWithLinks(digestResult, rows) {
   const claimedRowIndices = new Set();
   let hasAnySourceRows = false;
 
-  // 第一輪：整合 Gemini 回傳 links、points 內含網址、以及 source_rows / 同群組訊息的原始網址
+  // 第一輪：整合 Gemini 回傳 links、points 內含網址、source_rows 原始網址與發送對象標籤
   digestResult.items.forEach(item => {
     const linkList = normalizeItemLinks(item.links || []);
     const seenUrls = new Set(linkList.map(l => l.url));
+    const collectedTargetTags = [];
 
     const addUrls = (urls, defaultLabel) => {
       urls.forEach(u => {
@@ -1106,6 +1195,7 @@ function enrichDigestWithLinks(digestResult, rows) {
         claimedRowIndices.add(rid);
         const srcRow = rowByIndex[rid];
         if (!srcRow) return;
+        collectedTargetTags.push(...normalizeTargetAudienceList(srcRow.targetAudience));
         addUrls(extractUrlsFromText(srcRow.content), '公告附件連結');
         if (srcRow.groupId && rowsByGroup[srcRow.groupId]) {
           rowsByGroup[srcRow.groupId].forEach(gr => {
@@ -1114,6 +1204,12 @@ function enrichDigestWithLinks(digestResult, rows) {
           });
         }
       });
+    }
+
+    if (collectedTargetTags.length > 0) {
+      item.target_audience = normalizeTargetAudienceList(collectedTargetTags);
+    } else {
+      item.target_audience = normalizeTargetAudienceList(item.target_audience);
     }
 
     linkList.forEach(l => claimedUrls.add(l.url));
@@ -1182,6 +1278,7 @@ function analyzeAndSummarizeWithGemini(rows) {
     department: r.department || '未指定處室',
     type: r.type,
     source_mode: r.sourceNote || '群組訊息',
+    target_audience: r.targetAudience || 'ALL',
     content: r.content,
     extracted_urls: extractUrlsFromText(r.content),
     time: Utilities.formatDate(new Date(r.timestamp), 'GMT+8', 'HH:mm')
@@ -1195,6 +1292,7 @@ ${JSON.stringify(promptRows)}
 1. 判斷每一則訊息「是否需要公告給全體老師」：
    - 需公告：全校時程、段考範圍與核對、公文更正、學務活動調課、榮譽榜、人事退休福利、健檢、校園環境清理等。
    - 若 source_mode 為「私訊投稿(必收錄)」，代表同仁主動透過 LINE Bot 視窗投稿的公告文章，務必收錄於 items 中不可剔除。
+   - 【指定發送對象隔離】：若兩則訊息的 target_audience 不同（例如一則為 ALL，另一則為高一導師），「務必分開成獨立項目 (items)，絕對不可合併」，並於輸出項目中完整保留對應之 target_audience！
    - 僅限召集人內部事項【剔除不收錄】：例如催繳審題表、召集人會議領取試卷、私訊答覆等。
 2. 【極簡高密度摘要原則（老師不點開信件即可直接預覽重點）】：
    - title：請用「【處室】簡短核心動作/主題」格式（例：【總務處】今日14:30整理導師室冰箱），務必精簡，去掉「公告」、「相關事宜」、「注意事項與時程」等冗贅尾字。
@@ -1217,6 +1315,7 @@ ${JSON.stringify(promptRows)}
       "title": "【處室】簡短明確之核心標題",
       "official_sender": "具體承辦人或處室名稱",
       "source_rows": [2],
+      "target_audience": ["ALL"],
       "points": ["精簡重點1（含時地動作）", "精簡重點2"],
       "links": [
         { "label": "連結名稱（如：報名表單）", "url": "https://..." }
@@ -1280,6 +1379,7 @@ function fallbackRuleFilter(rows) {
         title: `【${dept}】${r.sender} 發布事項`,
         official_sender: r.sender,
         source_rows: [r.rowIndex],
+        target_audience: normalizeTargetAudienceList(r.targetAudience),
         points: [r.content],
         links: urls.map((u, idx) => ({ label: urls.length > 1 ? `相關連結 ${idx + 1}` : '相關連結', url: u }))
       });
@@ -1373,10 +1473,15 @@ function getQuickReplyForUser(userId, boundProfile) {
 
   const bindLabel = boundProfile ? '修改Email' : '身分綁定';
   const bindText = boundProfile ? '修改Email' : '身分綁定';
+  const liffUrl = buildLiffPortalUrl(userId, 'post');
+  const liffBtn = liffUrl
+    ? [{ type: 'action', action: { type: 'uri', label: '開啟LIFF發文', uri: liffUrl } }]
+    : [];
 
   if (isAdmin) {
     return {
       items: [
+        ...liffBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: '試寄給我', text: '!testmail' } },
@@ -1390,6 +1495,7 @@ function getQuickReplyForUser(userId, boundProfile) {
   } else {
     return {
       items: [
+        ...liffBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
@@ -1426,14 +1532,17 @@ function replyForUser(replyToken, userId, boundProfile, text) {
 
 function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
   const isAdmin = isUserAdmin(userId);
+  const liffUrl = buildLiffPortalUrl(userId, 'post');
+  const liffLine = liffUrl ? `\n• 開啟 LIFF 發文預覽工作台：\n  ${liffUrl}\n` : '';
 
   if (isAdmin) {
     const adminMenuText = `【召集人通報秘書・管理員審核控制台】\n` +
-                          `您好 管理員！您可以直接發文投稿，或預覽並挑選要發出的公告：\n\n` +
-                          `• 發布公告 (!post)：直接透過對話框投稿文章進入下次派報\n` +
+                          `您好 管理員！您可以透過 LIFF 工作台或指令操作：\n` +
+                          `${liffLine}\n` +
+                          `• 發布公告 (!post)：透過對話框投稿文章進入下次派報\n` +
                           `• 預覽信件 (!preview)：查看即將發出之公告清單並選擇項目\n` +
                           `• 試寄給我 (!testmail)：將挑選好的內容先寄給您看版面\n` +
-                          `• 確認寄出 (!confirm)：確認無誤後，正式群發給全體老師\n` +
+                          `• 確認寄出 (!confirm)：確認無誤後，正式群發給目標老師\n` +
                           `• 狀態查詢 (!status)：查看目前待派報訊息筆數\n` +
                           `• 人員名冊 (!members)：查看群組發言人處室設定\n` +
                           `${boundProfile ? '• 修改Email：變更您的個人接收信箱' : '• 身分綁定：綁定您的個人教師資料'}\n` +
@@ -1447,18 +1556,21 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
                         `您好 ${boundProfile.name} 老師！\n\n` +
                         `您目前已完成身分綁定：\n` +
                         `• 通知信箱：${boundProfile.email}\n` +
-                        `• 所屬處室：${boundProfile.department}\n\n` +
+                        `• 所屬處室：${boundProfile.department}\n` +
+                        `${liffLine}\n` +
                         `【開放使用功能】：\n` +
-                        `• 發布公告 (!post)：在此投稿文章/網址，將於 12:00 / 16:00 隨報寄出\n` +
-                        `• 預覽信件 (!preview)：即時預覽下一班報表預計發送的公告內容\n` +
+                        `• 開啟LIFF發文：網頁介面發文、指定接收對象、預覽與修改\n` +
+                        `• 發布公告 (!post)：在對話框快速投稿文章/網址\n` +
+                        `• 預覽信件 (!preview)：即時預覽下一班報表預計發送內容\n` +
                         `• 修改Email：更換您的公務通知接收信箱\n` +
                         `• 我的ID (!id)：查詢個人 LINE User ID`;
     } else {
       teacherMenuText = `【竹林召集人通報秘書・同仁專區】\n` +
                         `您好 ${rawSenderName} 老師！\n\n` +
-                        `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 寄至全體信箱。\n\n` +
-                        `• 點擊【發布公告】可投稿文章到派報信件\n` +
-                        `• 點擊【預覽信件】可查看目前待發送的報表內容\n` +
+                        `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 精準派送至目標同仁信箱。\n` +
+                        `${liffLine}\n` +
+                        `• 點擊【開啟LIFF發文】可使用視覺化發文與指定對象功能\n` +
+                        `• 點擊【發布公告】或【預覽信件】可快速操作\n` +
                         `• 點擊【身分綁定】可綁定您的教師姓名與通知信箱！`;
     }
 
@@ -1561,6 +1673,10 @@ function generateHtmlEmail(timeSlotLabel, digest, attachmentCount) {
     }
 
     const displayTitle = formatCardTitle(item);
+    const audienceList = normalizeTargetAudienceList(item.target_audience);
+    const targetBadgeHtml = !isAllAudience(audienceList)
+      ? `<div style="font-size: 12px; color: #0369a1; margin-bottom: 4px; font-weight: bold;">指定對象：${escapeHtml(audienceList.join('、'))}</div>`
+      : '';
     const showSender = !isGenericSender(item.official_sender, item.department);
     const senderSublineHtml = showSender
       ? `<div style="font-size: 12px; color: #64748b; margin-bottom: 6px;">發布：${escapeHtml(item.official_sender)}</div>`
@@ -1571,6 +1687,7 @@ function generateHtmlEmail(timeSlotLabel, digest, attachmentCount) {
         <div style="font-size: 16px; font-weight: bold; color: #0f172a; line-height: 1.4; margin-bottom: 6px;">
           <span style="color: #1e40af;">${idx + 1}.</span> ${escapeHtml(displayTitle)}
         </div>
+        ${targetBadgeHtml}
         ${senderSublineHtml}
         <ul style="margin: 0; padding-left: 18px; font-size: 14px;">
           ${listHtml}
@@ -1621,6 +1738,10 @@ function generatePlainTextEmail(timeSlotLabel, digest, attachmentCount) {
   items.forEach((item, idx) => {
     const displayTitle = formatCardTitle(item);
     plain += `${idx + 1}. ${displayTitle}\n`;
+    const audienceList = normalizeTargetAudienceList(item.target_audience);
+    if (!isAllAudience(audienceList)) {
+      plain += `指定對象：${audienceList.join('、')}\n`;
+    }
     if (!isGenericSender(item.official_sender, item.department)) {
       plain += `發布：${item.official_sender}\n`;
     }
@@ -1766,7 +1887,8 @@ function initRawSheet(ss) {
     'Drive網址 (drive_file_url)',
     '關聯群組碼 (session_group_id)',
     '已處理 (is_processed)',
-    '處理批次 (batch_tag)'
+    '處理批次 (batch_tag)',
+    '發送對象 (target_audience)'
   ]);
   return sheet;
 }
@@ -1794,7 +1916,685 @@ function initTeacherSheet(ss) {
     '備註說明 (Notes)',
     'LINE UID (user_id)',
     'LINE 暱稱 (display_name)',
-    '綁定時間 (bound_at)'
+    '綁定時間 (bound_at)',
+    '職稱/身分標籤 (Role_Tags)'
   ]);
   return sheet;
+}
+
+// ==========================
+// 13. 發送對象標籤篩選、LIFF 發文預覽修改與 Member 試算表標籤編輯器
+// ==========================
+function parseRoleTags(rawStr) {
+  if (!rawStr) return [];
+  const parts = rawStr.toString().split(/[,，、/;；\n]+/);
+  const cleaned = parts.map(p => p.trim()).filter(Boolean);
+  return Array.from(new Set(cleaned));
+}
+
+function normalizeTargetAudienceList(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    raw.forEach(item => {
+      list.push(...parseRoleTags(item));
+    });
+  } else if (raw) {
+    list = parseRoleTags(raw);
+  }
+  const unique = Array.from(new Set(list.filter(Boolean)));
+  if (unique.length === 0 || unique.includes('ALL') || unique.includes('全體教師')) {
+    return ['ALL'];
+  }
+  return unique;
+}
+
+function isAllAudience(audienceList) {
+  const normalized = normalizeTargetAudienceList(audienceList);
+  return normalized.length === 1 && normalized[0] === 'ALL';
+}
+
+function getMemberLookupMap(memberSheet) {
+  const byUid = {};
+  const byName = {};
+  if (!memberSheet) return { byUid: byUid, byName: byName, rows: [] };
+
+  const data = memberSheet.getDataRange().getValues();
+  const rows = [];
+  for (let i = 1; i < data.length; i++) {
+    const uid = (data[i][0] || '').toString().trim();
+    const displayName = (data[i][1] || '').toString().trim();
+    const dept = (data[i][2] || '').toString().trim();
+    const title = (data[i][3] || '').toString().trim();
+    const officialSender = (data[i][4] || '').toString().trim();
+    const lastSeen = data[i][5];
+    const tags = Array.from(new Set([
+      ...parseRoleTags(dept),
+      ...parseRoleTags(title)
+    ]));
+    const entry = {
+      rowIndex: i + 1,
+      userId: uid,
+      displayName: displayName,
+      department: dept,
+      title: title,
+      officialSender: officialSender,
+      lastSeen: lastSeen,
+      tags: tags
+    };
+    rows.push(entry);
+    if (uid) byUid[uid] = entry;
+    if (displayName) byName[displayName.replace(/\s+|老師/g, '').toLowerCase()] = entry;
+  }
+  return { byUid: byUid, byName: byName, rows: rows };
+}
+
+function getTeacherRecipientsWithTags(teacherSheet, memberSheet) {
+  if (!teacherSheet) return [];
+  const data = teacherSheet.getDataRange().getValues();
+  const memberLookup = getMemberLookupMap(memberSheet);
+  const recipients = [];
+
+  for (let i = 1; i < data.length; i++) {
+    const name = (data[i][0] || '').toString().trim();
+    const email = (data[i][1] || '').toString().trim();
+    const enabled = data[i][2];
+    const dept = (data[i][3] || '').toString().trim();
+    const uid = (data[i][5] || '').toString().trim();
+    const displayName = (data[i][6] || '').toString().trim();
+    const roleTagsRaw = (data[i][8] || '').toString().trim();
+
+    const isActive = (enabled === true || enabled === 'TRUE' || enabled === '');
+    if (!email || !isActive) continue;
+
+    const cleanNameKey = name.replace(/\s+|老師/g, '').toLowerCase();
+    const matchedMember = (uid && memberLookup.byUid[uid]) ||
+                          (cleanNameKey && memberLookup.byName[cleanNameKey]) ||
+                          null;
+
+    const combinedTags = Array.from(new Set([
+      ...parseRoleTags(dept),
+      ...parseRoleTags(roleTagsRaw),
+      ...(matchedMember ? matchedMember.tags : [])
+    ]));
+
+    recipients.push({
+      rowIndex: i + 1,
+      name: name || email,
+      email: email,
+      department: dept,
+      userId: uid,
+      displayName: displayName,
+      tags: combinedTags
+    });
+  }
+  return recipients;
+}
+
+function doesTagMatchTeacherTag(targetTag, teacherTag) {
+  const t1 = (targetTag || '').trim().toLowerCase();
+  const t2 = (teacherTag || '').trim().toLowerCase();
+  if (!t1 || !t2) return false;
+  if (t1 === t2) return true;
+
+  // 若非「導師」身分，允許「自然科教師」對應「自然科」
+  if (!t1.includes('導師') && !t2.includes('導師')) {
+    const base1 = t1.replace(/(教師|老師)$/g, '');
+    const base2 = t2.replace(/(教師|老師)$/g, '');
+    if (base1 && base1 === base2) return true;
+  }
+  return false;
+}
+
+function doesItemMatchTeacher(item, teacher) {
+  const targets = normalizeTargetAudienceList(item.target_audience);
+  if (isAllAudience(targets)) return true;
+  const teacherTags = teacher.tags || [];
+  return targets.some(targetTag =>
+    teacherTags.some(tTag => doesTagMatchTeacherTag(targetTag, tTag))
+  );
+}
+
+function getAudienceOptions() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+
+  const tagCounts = {};
+  activeTeachers.forEach(t => {
+    (t.tags || []).forEach(tag => {
+      tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+    });
+  });
+
+  // 也納入 Member_Directory 中尚未在 Teacher_List 出現的自訂身分標籤（顯示 0 人或實際人數）
+  const memberLookup = getMemberLookupMap(memberSheet);
+  memberLookup.rows.forEach(m => {
+    (m.tags || []).forEach(tag => {
+      if (!(tag in tagCounts)) tagCounts[tag] = 0;
+    });
+  });
+
+  const tags = Object.keys(tagCounts)
+    .sort((a, b) => tagCounts[b] - tagCounts[a] || a.localeCompare(b, 'zh-Hant'))
+    .map(tag => ({ tag: tag, count: tagCounts[tag] }));
+
+  return {
+    totalActiveTeachers: activeTeachers.length,
+    tags: tags
+  };
+}
+
+function previewAudienceRecipients(selectedTags) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+  const targets = normalizeTargetAudienceList(selectedTags);
+
+  if (isAllAudience(targets)) {
+    return {
+      isAll: true,
+      count: activeTeachers.length,
+      names: activeTeachers.slice(0, 12).map(t => t.name)
+    };
+  }
+
+  const matched = activeTeachers.filter(t =>
+    targets.some(targetTag => (t.tags || []).some(tTag => doesTagMatchTeacherTag(targetTag, tTag)))
+  );
+
+  return {
+    isAll: false,
+    count: matched.length,
+    names: matched.map(t => t.name)
+  };
+}
+
+function sendTargetedDigests(timeSlotLabel, approvedItems, pendingRows, activeTeachers, summary) {
+  const buckets = {};
+
+  activeTeachers.forEach(teacher => {
+    const matchedIndices = [];
+    approvedItems.forEach((item, idx) => {
+      if (doesItemMatchTeacher(item, teacher)) {
+        matchedIndices.push(idx);
+      }
+    });
+    if (matchedIndices.length === 0) return;
+
+    const sig = matchedIndices.join(',');
+    if (!buckets[sig]) {
+      buckets[sig] = {
+        indices: matchedIndices,
+        emails: []
+      };
+    }
+    buckets[sig].emails.push(teacher.email);
+  });
+
+  const bucketKeys = Object.keys(buckets);
+  let totalRecipientsReached = 0;
+
+  bucketKeys.forEach(sig => {
+    const bucket = buckets[sig];
+    const bucketItems = bucket.indices.map(idx => approvedItems[idx]);
+
+    // 只收集屬於該分眾項目的附件，防止指定群組附件誤寄給其他人
+    const sourceRowSet = new Set();
+    let hasExplicitSourceRows = false;
+    bucketItems.forEach(it => {
+      if (Array.isArray(it.source_rows) && it.source_rows.length > 0) {
+        hasExplicitSourceRows = true;
+        it.source_rows.forEach(rid => sourceRowSet.add(rid));
+      }
+    });
+
+    const bucketRows = hasExplicitSourceRows
+      ? pendingRows.filter(r => sourceRowSet.has(r.rowIndex))
+      : pendingRows;
+
+    const attachments = collectAttachments(bucketRows);
+    const digestData = { summary: summary, items: bucketItems };
+    const htmlBody = generateHtmlEmail(timeSlotLabel, digestData, attachments.length);
+    const plainText = generatePlainTextEmail(timeSlotLabel, digestData, attachments.length);
+    const subject = buildDigestSubject(timeSlotLabel, bucketItems);
+
+    GmailApp.sendEmail(bucket.emails.join(','), subject, plainText, {
+      htmlBody: htmlBody,
+      attachments: attachments,
+      name: '竹林召集人通報秘書'
+    });
+
+    totalRecipientsReached += bucket.emails.length;
+  });
+
+  return {
+    emailBatchesSent: bucketKeys.length,
+    totalRecipientsReached: totalRecipientsReached
+  };
+}
+
+// --- [LIFF 無狀態安全憑證 & 網址建構] ---
+function getLiffAuthSecret() {
+  let secret = SCRIPT_PROPERTIES.getProperty('LIFF_AUTH_SECRET');
+  if (!secret) {
+    secret = Utilities.getUuid();
+    SCRIPT_PROPERTIES.setProperty('LIFF_AUTH_SECRET', secret);
+  }
+  return secret;
+}
+
+function signUserToken(userId) {
+  if (!userId) return '';
+  const sigBytes = Utilities.computeHmacSha256Signature(userId, getLiffAuthSecret());
+  return sigBytes.map(b => ('0' + (b & 0xFF).toString(16)).slice(-2)).join('').substring(0, 24);
+}
+
+function verifyUserToken(userId, token) {
+  if (!userId || !token) return false;
+  return signUserToken(userId) === token;
+}
+
+function buildLiffPortalUrl(userId, tab) {
+  const token = signUserToken(userId);
+  const query = `?uid=${encodeURIComponent(userId)}&token=${encodeURIComponent(token)}&tab=${encodeURIComponent(tab || 'post')}`;
+  if (LIFF_ID) {
+    return `https://liff.line.me/${LIFF_ID}${query}`;
+  }
+  try {
+    const webUrl = ScriptApp.getService().getUrl();
+    if (webUrl) {
+      return `${webUrl}?page=liff&uid=${encodeURIComponent(userId)}&token=${encodeURIComponent(token)}&tab=${encodeURIComponent(tab || 'post')}`;
+    }
+  } catch (e) {
+    // 尚未部署或測試環境略過
+  }
+  return '';
+}
+
+// --- [LIFF 前端 RPC 介面] ---
+function authenticateLiffRequest(authPayload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const payload = authPayload || {};
+
+  let verifiedUid = '';
+  let displayName = '';
+
+  if (payload.liffUserId) {
+    verifiedUid = payload.liffUserId.toString().trim();
+    displayName = (payload.liffDisplayName || '').toString().trim();
+  } else if (payload.urlUid && payload.urlToken && verifyUserToken(payload.urlUid, payload.urlToken)) {
+    verifiedUid = payload.urlUid.toString().trim();
+  }
+
+  let profile = verifiedUid ? findTeacherProfileByUid(teacherSheet, verifiedUid) : null;
+
+  // 若未帶 UID/Token，允許教師於網頁端以姓名或Email驗證載入身分（限非敏感發送與預覽）
+  if (!profile && !verifiedUid && payload.manualQuery && teacherSheet) {
+    const q = payload.manualQuery.toString().trim().toLowerCase();
+    const data = teacherSheet.getDataRange().getValues();
+    for (let i = 1; i < data.length; i++) {
+      const n = String(data[i][0] || '').trim().toLowerCase();
+      const em = String(data[i][1] || '').trim().toLowerCase();
+      if (q && (n === q || em === q)) {
+        profile = {
+          rowIndex: i + 1,
+          name: data[i][0],
+          email: data[i][1],
+          isActive: (data[i][2] === true || data[i][2] === 'TRUE'),
+          department: data[i][3] || '一般科別',
+          notes: data[i][4],
+          userId: data[i][5] || `MANUAL_${i + 1}`,
+          displayName: data[i][6] || data[i][0]
+        };
+        verifiedUid = profile.userId;
+        break;
+      }
+    }
+  }
+
+  const memberLookup = getMemberLookupMap(memberSheet);
+  const memberEntry = verifiedUid ? memberLookup.byUid[verifiedUid] : null;
+  const resolvedName = (profile && profile.name) || displayName || (memberEntry && memberEntry.displayName) || '';
+  const resolvedDept = (memberEntry && memberEntry.department) || (profile && profile.department) || '';
+
+  return {
+    authenticated: Boolean(verifiedUid || profile),
+    userId: verifiedUid,
+    name: resolvedName || '教師同仁',
+    displayName: displayName || (profile && profile.displayName) || resolvedName,
+    department: resolvedDept,
+    email: profile ? profile.email : '',
+    isBound: Boolean(profile),
+    isAdmin: verifiedUid ? isUserAdmin(verifiedUid) : false,
+    roleTags: Array.from(new Set([
+      ...(resolvedDept ? parseRoleTags(resolvedDept) : []),
+      ...(memberEntry ? memberEntry.tags : [])
+    ]))
+  };
+}
+
+function formatPendingPostsForLiff(rawSheet, currentUserId, isAdmin) {
+  const rows = getPendingRows(rawSheet);
+  return rows.map(r => {
+    const targetList = normalizeTargetAudienceList(r.targetAudience);
+    return {
+      rowIndex: r.rowIndex,
+      messageId: r.messageId,
+      timestampStr: Utilities.formatDate(new Date(r.timestamp), 'GMT+8', 'MM/dd HH:mm'),
+      userId: r.userId,
+      sender: r.sender,
+      department: r.department || '行政/教師',
+      type: r.type,
+      content: r.content,
+      driveFileUrl: r.fileUrl || '',
+      targetAudience: targetList,
+      isAllAudience: isAllAudience(targetList),
+      urls: extractUrlsFromText(r.content),
+      sourceNote: r.sourceNote,
+      canEdit: Boolean(isAdmin || (currentUserId && r.userId && r.userId === currentUserId))
+    };
+  }).reverse(); // 最新排在最前面
+}
+
+function resolveLiffContext(authPayload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) rawSheet = initRawSheet(ss);
+  let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  if (!teacherSheet) teacherSheet = initTeacherSheet(ss);
+  let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  if (!memberSheet) memberSheet = initMemberSheet(ss);
+
+  const user = authenticateLiffRequest(authPayload);
+  const audience = getAudienceOptions();
+  const pendingPosts = formatPendingPostsForLiff(rawSheet, user.userId, user.isAdmin);
+
+  return {
+    user: user,
+    audience: audience,
+    pendingPosts: pendingPosts
+  };
+}
+
+function submitLiffPost(authPayload, postData) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) rawSheet = initRawSheet(ss);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+
+  const user = authenticateLiffRequest(authPayload);
+  if (!user.authenticated) {
+    throw new Error('請先於上方完成身分驗證（或由 LINE Bot 選單開啟 LIFF），再發送公告！');
+  }
+
+  const contentText = (postData && postData.content ? postData.content : '').toString().trim();
+  const attachment = postData && postData.attachment ? postData.attachment : null;
+  if (!contentText && !attachment) {
+    throw new Error('請輸入公告內容或上傳附件！');
+  }
+
+  const targetList = normalizeTargetAudienceList(postData && postData.targetTags);
+  const targetStr = isAllAudience(targetList) ? 'ALL' : targetList.join(',');
+  const boundProfile = findTeacherProfileByUid(teacherSheet, user.userId);
+  const senderInfo = resolvePostSenderAffiliation(memberSheet, user.userId, user.name, boundProfile);
+
+  const timestamp = new Date();
+  const messageId = `LIFF_${Utilities.getUuid().substring(0, 8)}`;
+  let driveFileId = '';
+  let driveFileUrl = '';
+  let finalText = contentText;
+  let messageType = 'text';
+
+  if (attachment && attachment.base64Data && attachment.fileName) {
+    const bytes = Utilities.base64Decode(attachment.base64Data);
+    const blob = Utilities.newBlob(bytes, attachment.mimeType || 'application/octet-stream', attachment.fileName);
+    const folder = DRIVE_FOLDER_ID ? DriveApp.getFolderById(DRIVE_FOLDER_ID) : DriveApp.getRootFolder();
+    const savedFile = folder.createFile(blob);
+    driveFileId = savedFile.getId();
+    driveFileUrl = savedFile.getUrl();
+    messageType = (attachment.mimeType || '').startsWith('image/') ? 'image' : 'file';
+    finalText = finalText ? `${finalText}\n[附件: ${attachment.fileName}]` : `[附件: ${attachment.fileName}]`;
+  }
+
+  const sessionGroupId = generateSessionGroupId(rawSheet, senderInfo.officialSender, timestamp);
+
+  rawSheet.appendRow([
+    messageId,
+    timestamp,
+    user.userId,
+    senderInfo.displayName,
+    senderInfo.department,
+    senderInfo.officialSender,
+    messageType,
+    finalText,
+    driveFileId,
+    driveFileUrl,
+    sessionGroupId,
+    false,
+    'DIRECT_POST',
+    targetStr
+  ]);
+
+  clearReviewCache();
+
+  if (!user.isAdmin) {
+    const snippet = finalText.length > 60 ? `${finalText.substring(0, 60)}...` : finalText;
+    notifyAdmin(`[LIFF 公告投稿通知]\n• 發布人：${senderInfo.officialSender}\n• 發送對象：${isAllAudience(targetList) ? '全體教師' : targetList.join('、')}\n• 內容：${snippet}`);
+  }
+
+  return {
+    message: `已成功送出公告（對象：${isAllAudience(targetList) ? '全體教師' : targetList.join('、')}）！`,
+    pendingPosts: formatPendingPostsForLiff(rawSheet, user.userId, user.isAdmin)
+  };
+}
+
+function updateLiffPost(authPayload, rowIndex, updateData) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) throw new Error('找不到 Raw_Messages 工作表');
+
+  const user = authenticateLiffRequest(authPayload);
+  if (!user.authenticated) throw new Error('未授權的操作');
+
+  const rowValues = rawSheet.getRange(rowIndex, 1, 1, Math.max(14, rawSheet.getLastColumn())).getValues()[0];
+  const rowOwnerUid = (rowValues[2] || '').toString().trim();
+  const isProcessed = rowValues[11];
+
+  if (isProcessed === true || isProcessed === 'TRUE') {
+    throw new Error('此公告已完成派報寄出，無法再進行修改！');
+  }
+  if (!user.isAdmin && (!rowOwnerUid || rowOwnerUid !== user.userId)) {
+    throw new Error('您僅可修改自己發布的待派報公告！');
+  }
+
+  const newContent = (updateData && updateData.content ? updateData.content : '').toString().trim();
+  if (!newContent) throw new Error('公告內容不可空白！');
+
+  const targetList = normalizeTargetAudienceList(updateData && updateData.targetTags);
+  const targetStr = isAllAudience(targetList) ? 'ALL' : targetList.join(',');
+
+  rawSheet.getRange(rowIndex, 8).setValue(newContent);
+  rawSheet.getRange(rowIndex, 14).setValue(targetStr);
+  clearReviewCache();
+
+  return {
+    message: '公告內容與發送對象已更新！',
+    pendingPosts: formatPendingPostsForLiff(rawSheet, user.userId, user.isAdmin)
+  };
+}
+
+function deleteLiffPost(authPayload, rowIndex) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) throw new Error('找不到 Raw_Messages 工作表');
+
+  const user = authenticateLiffRequest(authPayload);
+  if (!user.authenticated) throw new Error('未授權的操作');
+
+  const rowValues = rawSheet.getRange(rowIndex, 1, 1, Math.max(14, rawSheet.getLastColumn())).getValues()[0];
+  const rowOwnerUid = (rowValues[2] || '').toString().trim();
+  const isProcessed = rowValues[11];
+
+  if (isProcessed === true || isProcessed === 'TRUE') {
+    throw new Error('此公告已完成派報寄出，無法撤回！');
+  }
+  if (!user.isAdmin && (!rowOwnerUid || rowOwnerUid !== user.userId)) {
+    throw new Error('您僅可撤回自己發布的待派報公告！');
+  }
+
+  rawSheet.deleteRow(rowIndex);
+  clearReviewCache();
+
+  return {
+    message: '已撤回並刪除該筆待發送公告！',
+    pendingPosts: formatPendingPostsForLiff(rawSheet, user.userId, user.isAdmin)
+  };
+}
+
+function generateLiffAiDigestPreview(authPayload) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const rawSheet = ss.getSheetByName(SHEET_RAW);
+  if (!rawSheet) return { items: [], summary: '' };
+  const user = authenticateLiffRequest(authPayload);
+  const reviewData = getOrBuildReviewDigest(rawSheet);
+  const visibleItems = (reviewData.items || []).filter(it => user.isAdmin || it.included);
+  return {
+    summary: reviewData.summary || '',
+    items: visibleItems
+  };
+}
+
+// --- [試算表 Member / 教師身分標籤編輯器後端 API] ---
+function getMemberEditorBootstrap() {
+  ensureAllSheetSchemas();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  const memberLookup = getMemberLookupMap(memberSheet);
+
+  const people = [];
+  const seenUids = new Set();
+  const tagCounts = {};
+
+  const recordTag = (t) => {
+    tagCounts[t] = (tagCounts[t] || 0) + 1;
+  };
+
+  if (teacherSheet) {
+    const tData = teacherSheet.getDataRange().getValues();
+    for (let i = 1; i < tData.length; i++) {
+      const name = (tData[i][0] || '').toString().trim();
+      const email = (tData[i][1] || '').toString().trim();
+      const isActive = (tData[i][2] === true || tData[i][2] === 'TRUE' || tData[i][2] === '');
+      const dept = (tData[i][3] || '').toString().trim();
+      const uid = (tData[i][5] || '').toString().trim();
+      const displayName = (tData[i][6] || '').toString().trim();
+      const roleTagsRaw = (tData[i][8] || '').toString().trim();
+      if (!name && !email) continue;
+
+      if (uid) seenUids.add(uid);
+      const cleanNameKey = name.replace(/\s+|老師/g, '').toLowerCase();
+      const matchedMember = (uid && memberLookup.byUid[uid]) ||
+                            (cleanNameKey && memberLookup.byName[cleanNameKey]) ||
+                            null;
+
+      const editableTags = parseRoleTags(roleTagsRaw);
+      const memberTags = matchedMember ? parseRoleTags(matchedMember.title) : [];
+      const allTags = Array.from(new Set([...editableTags, ...memberTags]));
+      allTags.forEach(recordTag);
+      parseRoleTags(dept).forEach(d => { if (!allTags.includes(d)) recordTag(d); });
+
+      people.push({
+        sourceType: 'teacher',
+        rowIndex: i + 1,
+        memberRowIndex: matchedMember ? matchedMember.rowIndex : null,
+        userId: uid,
+        name: name || displayName || email,
+        displayName: displayName,
+        email: email,
+        department: dept || (matchedMember ? matchedMember.department : ''),
+        isActive: isActive,
+        tags: allTags
+      });
+    }
+  }
+
+  // 也列出尚未加入 Teacher_List 的 Member_Directory 發言人
+  memberLookup.rows.forEach(m => {
+    if (m.userId && seenUids.has(m.userId)) return;
+    const cleanNameKey = m.displayName.replace(/\s+|老師/g, '').toLowerCase();
+    const alreadyInPeople = people.some(p => p.name.replace(/\s+|老師/g, '').toLowerCase() === cleanNameKey);
+    if (alreadyInPeople) return;
+
+    const mTags = parseRoleTags(m.title);
+    mTags.forEach(recordTag);
+    parseRoleTags(m.department).forEach(d => { if (!mTags.includes(d)) recordTag(d); });
+
+    people.push({
+      sourceType: 'member',
+      rowIndex: m.rowIndex,
+      memberRowIndex: m.rowIndex,
+      userId: m.userId,
+      name: m.displayName || '未知名稱',
+      displayName: m.displayName,
+      email: '',
+      department: m.department,
+      isActive: false,
+      tags: mTags
+    });
+  });
+
+  const existingTags = Object.keys(tagCounts)
+    .sort((a, b) => tagCounts[b] - tagCounts[a] || a.localeCompare(b, 'zh-Hant'))
+    .map(t => ({ tag: t, count: tagCounts[t] }));
+
+  return {
+    people: people,
+    existingTags: existingTags
+  };
+}
+
+function mutatePersonTag(personRef, tagName, isRemove) {
+  const cleanTag = (tagName || '').toString().trim();
+  if (!cleanTag) throw new Error('請先輸入身分標籤！');
+
+  ensureAllSheetSchemas();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+
+  const updateCellTags = (sheet, rowIdx, colIdx) => {
+    const raw = (sheet.getRange(rowIdx, colIdx).getValue() || '').toString();
+    let tags = parseRoleTags(raw);
+    if (isRemove) {
+      tags = tags.filter(t => t !== cleanTag);
+    } else if (!tags.includes(cleanTag)) {
+      tags.push(cleanTag);
+    }
+    sheet.getRange(rowIdx, colIdx).setValue(tags.join('、'));
+  };
+
+  if (personRef.sourceType === 'teacher' && teacherSheet && personRef.rowIndex > 1) {
+    updateCellTags(teacherSheet, personRef.rowIndex, 9);
+  }
+  if (personRef.memberRowIndex && memberSheet && personRef.memberRowIndex > 1) {
+    updateCellTags(memberSheet, personRef.memberRowIndex, 4);
+  } else if (personRef.sourceType === 'member' && memberSheet && personRef.rowIndex > 1) {
+    updateCellTags(memberSheet, personRef.rowIndex, 4);
+  }
+
+  return getMemberEditorBootstrap();
+}
+
+function addTagToPerson(personRef, tagName) {
+  return mutatePersonTag(personRef, tagName, false);
+}
+
+function removeTagFromPerson(personRef, tagName) {
+  return mutatePersonTag(personRef, tagName, true);
 }

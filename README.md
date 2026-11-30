@@ -11,7 +11,9 @@ linebot-school-notifier/
 ├── README.md                      # 本說明文件（含完整部署指南）
 ├── linebot_school_template.xlsx   # Google 試算表範本（含教師通訊錄、原始日誌、派報紀錄）
 ├── src/
-│   └── Code.gs                    # Google Apps Script (GAS) 核心程式碼
+│   ├── Code.gs                    # Google Apps Script (GAS) 核心程式碼（Webhook、派報、LIFF API、試算表選單）
+│   ├── LiffApp.html               # LINE LIFF 發文、指定發送對象與預覽修改網頁介面
+│   └── MemberTagEditor.html       # Google 試算表「Member / 教師身分標籤編輯器」側邊欄介面
 ├── docs/
 │   ├── message_schema.md          # 訊息欄位規格、連續圖文關聯邏輯與篩選準則
 │   └── system_architecture.md     # 系統架構評估與序列圖
@@ -44,6 +46,9 @@ linebot-school-notifier/
 1. 在剛才建立的 Google 試算表上方選單，點選 **「擴充功能」 ➡️ 「Apps Script」**。
 2. 將專案名稱重新命名為：`召集人LINE智慧通報秘書`。
 3. 清空左側 `程式碼.gs` 的內容，將本專案 `src/Code.gs` 的完整程式碼複製並貼上，按上方「儲存 (Ctrl+S)」。
+4. 在 Apps Script 左側檔案清單點擊 **「+」➡️「HTML」**，依序新增兩個 HTML 檔案（檔名請務必完全相符）：
+   - 建立 **`LiffApp`**，貼上 `src/LiffApp.html` 完整內容。
+   - 建立 **`MemberTagEditor`**，貼上 `src/MemberTagEditor.html` 完整內容。
 
 ---
 
@@ -58,6 +63,7 @@ linebot-school-notifier/
 | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/) 免費取得的 API Key | **必填** |
 | `DRIVE_FOLDER_ID` | 步驟 2 取得的 Google Drive 資料夾代碼 | **必填** |
 | `ADMIN_USER_ID` | 管理員個人的 LINE User ID（以 `U` 開頭之 33 碼） | 選填（建議設定） |
+| `LIFF_ID` | LINE Developers 建立 LIFF App 後取得之 ID（格式如 `1234567890-abcdefgh`） | 選填（建議設定） |
 
 ---
 
@@ -313,4 +319,24 @@ linebot-school-notifier/
 1. **主旨即主題 (`buildDigestSubject`)**：直接顯示 `[日期 時段] 處室：核心事項`，無需點信即可在列表掌握所有公告主題。
 2. **移除重複 Preheader 與廢話摘要盒**：去除過去重複出現的隱藏前綴、`【重點速覽】` 與「發布單位/人員：學校行政」等固定冗字，開啟預覽第 1 行即直接顯示編號條列重點（`1. 【處室】標題` + `• 行動要點` + 網址）。
 3. **依實際附件動態顯示說明**：僅在該次派報有 PDF 或圖片附件時才附註附件數量提醒。
+
+---
+
+## 🧩 LIFF 發文預覽工作台、發送對象篩選與試算表標籤編輯
+
+### 1. LIFF 發文、預覽與修改介面 (`LiffApp.html`)
+所有老師皆可點擊對話框快捷鈕 **【開啟LIFF發文】**（若未填 `LIFF_ID` 亦會自動以安全簽章網址開啟 GAS Web App）：
+- **發布新訊息**：支援多行內文、網址自動識別、夾帶 5MB 內圖片/PDF 附件與即時預覽。
+- **發送對象篩選**：預設為 **「全體教師」**；切換為 **「指定職稱 / 身分標籤」** 可多選如 `高一導師`、`自然科教師` 等標籤，並即時顯示預計收信人數與教師名單。
+- **預覽與修改撤回**：在「預覽與修改」分頁查看本期所有待派報項目，點選自己發布的文章即可 **修改內文 / 調整發送對象** 或 **撤回刪除**，並支援一鍵檢視 AI 整合後的最終信件預覽。
+
+### 2. 分眾精準派報機制 (`sendTargetedDigests`)
+- 12:00 / 16:00 派報時系統會將每位老師歸入「符合其身分標籤」的公告清單中。
+- 例如同時有一則「全體教師」與一則「高一導師」公告時，**高一導師只會收到 1 封整合兩則公告的信件**，非高一導師則只會收到全體公告（且不會夾帶分眾專屬附件）。
+
+### 3. Google 試算表內建「Member / 教師身分標籤編輯器」
+打開 Google 試算表後，上方工具列將出現自訂選單 **「竹林通報管理」 ➡️ 「Member / 教師身分標籤編輯器」**：
+1. **輸入或點選身分標籤**：例如輸入 `高一導師` 或 `自然科教師`（可點選既有標籤快速帶入）。
+2. **搜尋教師姓名**：即時搜尋 `Teacher_List` 與 `Member_Directory` 名單（支援姓名、LINE 暱稱、科別、Email）。
+3. **單點快速賦予 / 移除標籤**：點擊 `+ 加入「標籤」` 即立即寫入 `Teacher_List` 的 `職稱/身分標籤 (Role_Tags)` 欄並同步至 `Member_Directory`；點選標籤旁的 `×` 即可移除。
 

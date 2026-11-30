@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <title>Member / 教師身分標籤編輯器</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft JhengHei", sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      font-size: 13px;
+    }
+    .panel {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #1e3a8a;
+      margin: 0 0 8px 0;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    input[type="text"]:focus {
+      outline: none;
+      border-color: #2563eb;
+      box-shadow: 0 0 0 2px rgba(37,99,235,0.12);
+    }
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 8px;
+      max-height: 110px;
+      overflow-y: auto;
+    }
+    .chip {
+      background: #eff6ff;
+      color: #1e40af;
+      border: 1px solid #bfdbfe;
+      border-radius: 14px;
+      padding: 3px 9px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: #1e40af;
+      color: #ffffff;
+      border-color: #1e40af;
+      font-weight: 700;
+    }
+    .person-card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+      transition: border-color 0.15s;
+    }
+    .person-card:hover {
+      border-color: #93c5fd;
+    }
+    .person-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .person-name {
+      font-weight: 700;
+      font-size: 14px;
+      color: #0f172a;
+    }
+    .person-dept {
+      font-size: 11px;
+      color: #64748b;
+    }
+    .btn-tag-action {
+      border: none;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-add {
+      background: #1e40af;
+      color: #ffffff;
+    }
+    .btn-has {
+      background: #dcfce7;
+      color: #15803d;
+    }
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 7px;
+    }
+    .tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      color: #334155;
+      border-radius: 12px;
+      padding: 2px 8px;
+      font-size: 11px;
+    }
+    .tag-remove {
+      color: #dc2626;
+      font-weight: 700;
+      cursor: pointer;
+      padding: 0 2px;
+    }
+    .hint {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 4px;
+    }
+    .status-bar {
+      font-size: 12px;
+      color: #0369a1;
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="status-bar" id="statusBar"></div>
+
+  <!-- 1. 輸入身分標籤 -->
+  <div class="panel">
+    <div class="title">1. 輸入或點選要賦予的身分標籤</div>
+    <input type="text" id="tagInput" placeholder="例如：高一導師、自然科教師、班導師" oninput="renderAll()">
+    <div class="hint">設定好標籤後，在下方搜尋教師並點選「+ 加入標籤」即可快速批次標記！</div>
+    <div class="chips" id="existingTagsBox"></div>
+  </div>
+
+  <!-- 2. 搜尋教師姓名 -->
+  <div class="panel">
+    <div class="title">2. 搜尋教師姓名 / 科別 / LINE暱稱</div>
+    <input type="text" id="searchInput" placeholder="輸入關鍵字搜尋教師..." oninput="renderPeople()">
+    <div style="display:flex; gap:10px; margin-top:6px; font-size:12px;">
+      <label style="cursor:pointer;"><input type="checkbox" id="onlyUntaggedCheck" onchange="renderPeople()"> 僅顯示尚未設定標籤者</label>
+      <span id="matchCountText" style="margin-left:auto; color:#64748b;"></span>
+    </div>
+  </div>
+
+  <!-- 3. 教師清單與點選加入 -->
+  <div id="peopleContainer">
+    <div class="hint" style="text-align:center; padding:20px;">載入名冊中...</div>
+  </div>
+
+  <script>
+    let state = {
+      people: [],
+      existingTags: []
+    };
+
+    window.addEventListener('load', loadBootstrap);
+
+    function loadBootstrap() {
+      google.script.run
+        .withSuccessHandler(res => {
+          state = res;
+          renderAll();
+        })
+        .withFailureHandler(err => showStatus('載入失敗：' + err.message))
+        .getMemberEditorBootstrap();
+    }
+
+    function renderAll() {
+      renderExistingTags();
+      renderPeople();
+    }
+
+    function renderExistingTags() {
+      const box = document.getElementById('existingTagsBox');
+      const activeTag = document.getElementById('tagInput').value.trim();
+
+      if (!state.existingTags || state.existingTags.length === 0) {
+        box.innerHTML = '<span class="hint">尚無已建立之標籤</span>';
+        return;
+      }
+
+      box.innerHTML = state.existingTags.map(t => {
+        const cls = t.tag === activeTag ? 'chip active' : 'chip';
+        return `<span class="${cls}" onclick="pickTag('${escapeAttr(t.tag)}')">${escapeHtml(t.tag)} (${t.count})</span>`;
+      }).join('');
+    }
+
+    function pickTag(tag) {
+      document.getElementById('tagInput').value = tag;
+      renderAll();
+    }
+
+    function renderPeople() {
+      const container = document.getElementById('peopleContainer');
+      const query = document.getElementById('searchInput').value.trim().toLowerCase();
+      const activeTag = document.getElementById('tagInput').value.trim();
+      const onlyUntagged = document.getElementById('onlyUntaggedCheck').checked;
+
+      const filtered = (state.people || []).filter(p => {
+        if (onlyUntagged && p.tags && p.tags.length > 0) return false;
+        if (!query) return true;
+        const haystack = [p.name, p.displayName, p.department, p.email, ...(p.tags || [])].join(' ').toLowerCase();
+        return haystack.includes(query);
+      });
+
+      document.getElementById('matchCountText').textContent = `顯示 ${filtered.length} 位`;
+
+      if (filtered.length === 0) {
+        container.innerHTML = '<div class="hint" style="text-align:center; padding:18px;">找不到符合條件的教師</div>';
+        return;
+      }
+
+      container.innerHTML = filtered.map((p, idx) => {
+        const hasActiveTag = activeTag && (p.tags || []).includes(activeTag);
+        let actionBtnHtml = '';
+        if (activeTag) {
+          actionBtnHtml = hasActiveTag
+            ? `<button class="btn-tag-action btn-has" onclick="handleRemoveTag(${idx}, '${escapeAttr(activeTag)}')">已有「${escapeHtml(activeTag)}」✕</button>`
+            : `<button class="btn-tag-action btn-add" onclick="handleAddTag(${idx})">+ 加入「${escapeHtml(activeTag)}」</button>`;
+        }
+
+        const tagsHtml = (p.tags || []).map(t =>
+          `<span class="tag-pill">${escapeHtml(t)} <span class="tag-remove" title="移除此標籤" onclick="handleRemoveTag(${idx}, '${escapeAttr(t)}')">×</span></span>`
+        ).join('');
+
+        const metaParts = [];
+        if (p.department) metaParts.push(p.department);
+        if (p.displayName && p.displayName !== p.name) metaParts.push(`LINE: ${p.displayName}`);
+        if (p.sourceType === 'member') metaParts.push('僅Member名冊');
+
+        return `
+          <div class="person-card" data-person-idx="${idx}">
+            <div class="person-header">
+              <div>
+                <div class="person-name">${escapeHtml(p.name)}</div>
+                <div class="person-dept">${escapeHtml(metaParts.join(' ｜ ') || '未填科別')}</div>
+              </div>
+              ${actionBtnHtml}
+            </div>
+            <div class="tag-list">${tagsHtml || '<span class="hint">尚無身分標籤</span>'}</div>
+          </div>
+        `;
+      }).join('');
+
+      window.__filteredPeople = filtered;
+    }
+
+    function handleAddTag(filteredIdx) {
+      const person = window.__filteredPeople[filteredIdx];
+      const tag = document.getElementById('tagInput').value.trim();
+      if (!person || !tag) return;
+
+      showStatus(`正在為「${person.name}」加入標籤「${tag}」...`);
+      google.script.run
+        .withSuccessHandler(res => {
+          state = res;
+          renderAll();
+          showStatus(`已成功為「${person.name}」加入「${tag}」！`);
+        })
+        .withFailureHandler(err => showStatus('更新失敗：' + err.message))
+        .addTagToPerson({
+          sourceType: person.sourceType,
+          rowIndex: person.rowIndex,
+          memberRowIndex: person.memberRowIndex,
+          userId: person.userId,
+          name: person.name
+        }, tag);
+    }
+
+    function handleRemoveTag(filteredIdx, tag) {
+      const person = window.__filteredPeople[filteredIdx];
+      if (!person || !tag) return;
+
+      showStatus(`正在移除「${person.name}」的標籤「${tag}」...`);
+      google.script.run
+        .withSuccessHandler(res => {
+          state = res;
+          renderAll();
+          showStatus(`已移除「${person.name}」的「${tag}」`);
+        })
+        .withFailureHandler(err => showStatus('移除失敗：' + err.message))
+        .removeTagFromPerson({
+          sourceType: person.sourceType,
+          rowIndex: person.rowIndex,
+          memberRowIndex: person.memberRowIndex,
+          userId: person.userId,
+          name: person.name
+        }, tag);
+    }
+
+    function showStatus(msg) {
+      const bar = document.getElementById('statusBar');
+      bar.textContent = msg;
+      bar.style.display = 'block';
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+    function escapeAttr(s) {
+      return escapeHtml(s).replace(/'/g, '&#39;');
+    }
+  </script>
+</body>
+</html>
