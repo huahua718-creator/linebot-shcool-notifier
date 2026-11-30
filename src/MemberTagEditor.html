@@ -149,9 +149,9 @@
 
   <!-- 1. 輸入身分標籤 -->
   <div class="panel">
-    <div class="title">1. 輸入或點選要賦予的身分標籤</div>
-    <input type="text" id="tagInput" placeholder="例如：高一導師、自然科教師、班導師" oninput="renderAll()">
-    <div class="hint">設定好標籤後，在下方搜尋教師並點選「+ 加入標籤」即可快速批次標記！</div>
+    <div class="title">1. 輸入或點選要寫入 D 欄的身分標籤</div>
+    <input type="text" id="tagInput" placeholder="例如：高一導師、自然科、教務處" oninput="renderAll()">
+    <div class="hint">設定好標籤後，在下方搜尋教師姓名並點選「+ 加入」，即直接寫入 Teacher_List 的 D 欄！</div>
     <div class="chips" id="existingTagsBox"></div>
   </div>
 
@@ -222,7 +222,7 @@
       const filtered = (state.people || []).filter(p => {
         if (onlyUntagged && p.tags && p.tags.length > 0) return false;
         if (!query) return true;
-        const haystack = [p.name, p.displayName, p.department, p.email, ...(p.tags || [])].join(' ').toLowerCase();
+        const haystack = [p.name, p.displayName, p.email, ...(p.tags || [])].join(' ').toLowerCase();
         return haystack.includes(query);
       });
 
@@ -247,20 +247,20 @@
         ).join('');
 
         const metaParts = [];
-        if (p.department) metaParts.push(p.department);
         if (p.displayName && p.displayName !== p.name) metaParts.push(`LINE: ${p.displayName}`);
-        if (p.sourceType === 'member') metaParts.push('僅Member名冊');
+        if (p.email) metaParts.push(p.email);
+        else metaParts.push('尚未填寫Email');
 
         return `
           <div class="person-card" data-person-idx="${idx}">
             <div class="person-header">
               <div>
                 <div class="person-name">${escapeHtml(p.name)}</div>
-                <div class="person-dept">${escapeHtml(metaParts.join(' ｜ ') || '未填科別')}</div>
+                <div class="person-dept">${escapeHtml(metaParts.join(' ｜ '))}</div>
               </div>
               ${actionBtnHtml}
             </div>
-            <div class="tag-list">${tagsHtml || '<span class="hint">尚無身分標籤</span>'}</div>
+            <div class="tag-list">${tagsHtml || '<span class="hint">D 欄尚無身分標籤</span>'}</div>
           </div>
         `;
       }).join('');
@@ -278,16 +278,10 @@
         .withSuccessHandler(res => {
           state = res;
           renderAll();
-          showStatus(`已成功為「${person.name}」加入「${tag}」！`);
+          showStatus(`已成功寫入 ${person.name} 的 D 欄標籤：「${tag}」！`);
         })
         .withFailureHandler(err => showStatus('更新失敗：' + err.message))
-        .addTagToPerson({
-          sourceType: person.sourceType,
-          rowIndex: person.rowIndex,
-          memberRowIndex: person.memberRowIndex,
-          userId: person.userId,
-          name: person.name
-        }, tag);
+        .addTagToPerson({ rowIndex: person.rowIndex, name: person.name }, tag);
     }
 
     function handleRemoveTag(filteredIdx, tag) {
@@ -299,16 +293,10 @@
         .withSuccessHandler(res => {
           state = res;
           renderAll();
-          showStatus(`已移除「${person.name}」的「${tag}」`);
+          showStatus(`已從 D 欄移除「${person.name}」的「${tag}」`);
         })
         .withFailureHandler(err => showStatus('移除失敗：' + err.message))
-        .removeTagFromPerson({
-          sourceType: person.sourceType,
-          rowIndex: person.rowIndex,
-          memberRowIndex: person.memberRowIndex,
-          userId: person.userId,
-          name: person.name
-        }, tag);
+        .removeTagFromPerson({ rowIndex: person.rowIndex, name: person.name }, tag);
     }
 
     function showStatus(msg) {

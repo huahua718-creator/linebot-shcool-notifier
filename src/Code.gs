@@ -35,8 +35,9 @@ function onOpen(e) {
   try {
     const ui = SpreadsheetApp.getUi();
     ui.createMenu('竹林通報管理')
-      .addItem('Member / 教師身分標籤編輯器', 'openMemberTagEditor')
+      .addItem('教師身分標籤編輯器（寫入 D 欄）', 'openMemberTagEditor')
       .addItem('檢查 / 補齊資料表欄位', 'ensureAllSheetSchemas')
+      .addItem('整併舊 Member_Directory 至 Teacher_List', 'runMigrateMemberDirectoryDialog')
       .addSeparator()
       .addItem('查看 LIFF / Web App 網址設定', 'showLiffSetupDialog')
       .addItem('立即測試寄信給管理員', 'testSendEmailToAdmin')
@@ -50,7 +51,7 @@ function openMemberTagEditor() {
   ensureAllSheetSchemas();
   const html = HtmlService.createTemplateFromFile('MemberTagEditor')
     .evaluate()
-    .setTitle('Member / 教師身分標籤編輯器')
+    .setTitle('教師身分標籤編輯器（D 欄）')
     .setWidth(420);
   SpreadsheetApp.getUi().showSidebar(html);
 }
@@ -69,16 +70,16 @@ function ensureAllSheetSchemas() {
   let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
   if (!teacherSheet) {
     teacherSheet = initTeacherSheet(ss);
-  } else if (teacherSheet.getLastColumn() < 9 || String(teacherSheet.getRange(1, 9).getValue() || '').trim() === '') {
-    teacherSheet.getRange(1, 9).setValue('職稱/身分標籤 (Role_Tags)');
+  } else if (teacherSheet.getLastColumn() < 4 || String(teacherSheet.getRange(1, 4).getValue() || '').trim() === '') {
+    teacherSheet.getRange(1, 4).setValue('科別/處室/身分標籤 (Department / Role_Tags)');
   }
 
-  let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  if (!memberSheet) {
-    initMemberSheet(ss);
-  }
+  return '資料表欄位檢查完成！（人員身分統一維護於 Teacher_List D 欄，Raw_Messages 已含 target_audience 欄位）';
+}
 
-  return '資料表欄位檢查與補齊完成！（已包含 Role_Tags 與 target_audience 欄位）';
+function runMigrateMemberDirectoryDialog() {
+  const resultMsg = migrateMemberDirectoryToTeacherList();
+  SpreadsheetApp.getUi().alert('整併 Member_Directory 結果', resultMsg, SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
 function showLiffSetupDialog() {
@@ -312,9 +313,6 @@ function doPost(e) {
     let rawSheet = ss.getSheetByName(SHEET_RAW);
     if (!rawSheet) rawSheet = initRawSheet(ss);
 
-    let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-    if (!memberSheet) memberSheet = initMemberSheet(ss);
-
     let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
     if (!teacherSheet) teacherSheet = initTeacherSheet(ss);
 
@@ -341,7 +339,7 @@ function doPost(e) {
 
       // 1 對 1 私人對話處理
       if (sourceType === 'user') {
-        handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, memberSheet, teacherSheet);
+        handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, teacherSheet);
         continue;
       }
 
@@ -350,7 +348,7 @@ function doPost(e) {
         continue;
       }
 
-      const affiliation = registerOrUpdateMember(memberSheet, userId, rawSenderName, timestamp);
+      const affiliation = registerOrUpdateMember(teacherSheet, userId, rawSenderName, timestamp);
       const payload = extractMessagePayload(message, timestamp);
 
       const sessionGroupId = generateSessionGroupId(rawSheet, affiliation.officialSender, timestamp);
@@ -436,7 +434,7 @@ function extractMessagePayload(message, timestamp, overrideText) {
   };
 }
 
-function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, memberSheet, teacherSheet) {
+function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, teacherSheet) {
   const isAdmin = isUserAdmin(userId);
   const boundProfile = findTeacherProfileByUid(teacherSheet, userId);
   const inPostMode = isUserInPostMode(userId);
@@ -446,7 +444,7 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
   if (message.type !== 'text') {
     if (inPostMode && (message.type === 'image' || message.type === 'file')) {
       setUserPostMode(userId, false);
-      const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, null, rawSheet, memberSheet, boundProfile, isAdmin);
+      const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, null, rawSheet, teacherSheet, boundProfile, isAdmin);
       replyForUser(event.replyToken, userId, boundProfile, replyMsg);
       return;
     }
@@ -539,7 +537,7 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
       return;
     }
     if (textLower === '!members' || textLower === '人員名冊' || textLower === '名冊') {
-      replyForUser(event.replyToken, userId, boundProfile, getMemberDirectorySummary(memberSheet));
+      replyForUser(event.replyToken, userId, boundProfile, getMemberDirectorySummary(teacherSheet));
       return;
     }
     if (textLower === '!test' || textLower === '測試ai' || textLower === '測試') {
@@ -555,7 +553,7 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
   if (inlinePostMatch) {
     setUserPostMode(userId, false);
     const postContent = inlinePostMatch[1].trim();
-    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, postContent, rawSheet, memberSheet, boundProfile, isAdmin);
+    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, postContent, rawSheet, teacherSheet, boundProfile, isAdmin);
     replyForUser(event.replyToken, userId, boundProfile, replyMsg);
     return;
   }
@@ -574,7 +572,7 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
   // 6c. 已在發文模式中：接收任何文字作為公告內容（優先於 Email 正則判斷，避免公告內含聯絡信箱被誤判為改信箱）
   if (inPostMode) {
     setUserPostMode(userId, false);
-    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, text, rawSheet, memberSheet, boundProfile, isAdmin);
+    const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, text, rawSheet, teacherSheet, boundProfile, isAdmin);
     replyForUser(event.replyToken, userId, boundProfile, replyMsg);
     return;
   }
@@ -622,39 +620,25 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, mem
   sendAppropriateMenu(event.replyToken, userId, rawSenderName, boundProfile);
 }
 
-function resolvePostSenderAffiliation(memberSheet, userId, rawSenderName, boundProfile) {
-  let department = '';
-  let officialSender = '';
-  const displayName = boundProfile && boundProfile.name ? boundProfile.name : rawSenderName;
-
-  if (memberSheet && userId) {
-    const data = memberSheet.getDataRange().getValues();
-    for (let i = 1; i < data.length; i++) {
-      if (data[i][0] === userId) {
-        department = data[i][2] || '';
-        officialSender = data[i][4] || '';
-        break;
-      }
-    }
-  }
-
-  if (!department && boundProfile && boundProfile.department && boundProfile.department !== '待確認處室') {
-    department = boundProfile.department;
-  }
-
-  if (!officialSender) {
-    officialSender = department ? `${department} (${displayName})` : displayName;
-  }
+function resolvePostSenderAffiliation(teacherSheet, userId, rawSenderName, boundProfile) {
+  const profile = boundProfile || (teacherSheet && userId ? findTeacherProfileByUid(teacherSheet, userId) : null);
+  const displayName = (profile && profile.name) ? profile.name : rawSenderName;
+  const rawDept = (profile && profile.department && profile.department !== '待確認處室' && profile.department !== '一般科別')
+    ? profile.department
+    : '';
+  const tags = parseRoleTags(rawDept);
+  const primaryDept = tags.length > 0 ? tags[0] : '';
+  const officialSender = primaryDept ? `${primaryDept} (${displayName})` : displayName;
 
   return {
     displayName: displayName,
-    department: department || '一般同仁投稿',
+    department: primaryDept || '一般同仁投稿',
     officialSender: officialSender
   };
 }
 
-function handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, overrideText, rawSheet, memberSheet, boundProfile, isAdmin) {
-  const senderInfo = resolvePostSenderAffiliation(memberSheet, userId, rawSenderName, boundProfile);
+function handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, overrideText, rawSheet, teacherSheet, boundProfile, isAdmin) {
+  const senderInfo = resolvePostSenderAffiliation(teacherSheet, userId, rawSenderName, boundProfile);
   const payload = extractMessagePayload(message, timestamp, overrideText);
 
   if (!payload.textContent) {
@@ -896,9 +880,7 @@ function executeApprovedDigest(rawSheet, teacherSheet) {
     return '所有項目皆已被管理員剔除或為召集人內部事項，本次不寄發信件。';
   }
 
-  const ss = rawSheet.getParent();
-  const memberSheet = ss ? ss.getSheetByName(SHEET_MEMBERS) : null;
-  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet);
 
   if (activeTeachers.length === 0) {
     return '派報中斷：Teacher_List 工作表中沒有啟用 (TRUE) 的教師 Email！';
@@ -1002,12 +984,14 @@ function bindTeacherProfile(sheet, userId, displayName, nameInput, emailInput) {
   for (let i = 1; i < data.length; i++) {
     const sheetName = String(data[i][0] || '').replace(/\s+|老師/g, '').toLowerCase();
     const sheetEmail = String(data[i][1] || '').trim().toLowerCase();
+    const sheetUid = String(data[i][5] || '').trim();
 
-    if ((cleanInputName && sheetName && (sheetName.includes(cleanInputName) || cleanInputName.includes(sheetName))) ||
+    if ((sheetUid && sheetUid === userId) ||
+        (cleanInputName && sheetName && (sheetName.includes(cleanInputName) || cleanInputName.includes(sheetName))) ||
         (sheetEmail && sheetEmail === emailInput.toLowerCase())) {
       matchedRow = i + 1;
-      officialName = data[i][0] || nameInput;
-      department = data[i][3] || '一般科別';
+      officialName = (data[i][0] && data[i][0] !== displayName) ? data[i][0] : nameInput;
+      department = data[i][3] || '';
       break;
     }
   }
@@ -1015,6 +999,7 @@ function bindTeacherProfile(sheet, userId, displayName, nameInput, emailInput) {
   const timeStr = Utilities.formatDate(new Date(), 'GMT+8', 'yyyy-MM-dd HH:mm:ss');
 
   if (matchedRow > 0) {
+    sheet.getRange(matchedRow, 1).setValue(officialName);
     sheet.getRange(matchedRow, 2).setValue(emailInput);
     sheet.getRange(matchedRow, 3).setValue(true);
     sheet.getRange(matchedRow, 6).setValue(userId);
@@ -1026,7 +1011,7 @@ function bindTeacherProfile(sheet, userId, displayName, nameInput, emailInput) {
     return `【身分綁定成功！】\n\n` +
            `• 教師姓名：${officialName}\n` +
            `• 通知信箱：${emailInput}\n` +
-           `• 所屬處室/科別：${department}\n` +
+           `• 科別/身分標籤：${department || '待設定'}\n` +
            `• 綁定 LINE 暱稱：${displayName}\n\n` +
            `系統已將您的 LINE 與教師通訊錄成功串接！\n` +
            `每日 12:00 與 16:00 的公務半日整理將準時寄送至您的 Email。\n\n` +
@@ -1036,7 +1021,7 @@ function bindTeacherProfile(sheet, userId, displayName, nameInput, emailInput) {
       nameInput,
       emailInput,
       true,
-      '待確認處室',
+      '',
       '由LINE同仁自助綁定新增',
       userId,
       displayName,
@@ -1105,8 +1090,7 @@ function processAndSendDigest(timeSlotLabel) {
     return;
   }
 
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet);
 
   if (activeTeachers.length === 0) {
     notifyAdmin('[警告] 派報中斷：Teacher_List 工作表中沒有啟用 (TRUE) 的教師 Email！');
@@ -1431,23 +1415,27 @@ function fallbackRuleFilter(rows) {
 }
 
 // ==========================
-// 10. 發言人名冊管理 (Member_Directory)
+// 10. 人員身分識別與群組發言自動對照（統一維護於 Teacher_List）
 // ==========================
-function registerOrUpdateMember(sheet, userId, displayName, timestamp) {
-  if (!sheet) return { department: '', title: '', officialSender: displayName };
+function registerOrUpdateMember(teacherSheet, userId, displayName, timestamp) {
+  if (!teacherSheet) return { department: '', title: '', officialSender: displayName };
 
-  const data = sheet.getDataRange().getValues();
+  const data = teacherSheet.getDataRange().getValues();
   let foundRow = -1;
-  let department = '';
-  let title = '';
-  let officialSender = '';
+  let teacherName = '';
+  let rawDept = '';
+
+  const cleanDisp = (displayName || '').replace(/\s+|老師/g, '').toLowerCase();
 
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === userId) {
+    const uid = String(data[i][5] || '').trim();
+    const rowName = String(data[i][0] || '').trim();
+    const cleanRowName = rowName.replace(/\s+|老師/g, '').toLowerCase();
+
+    if ((uid && uid === userId) || (!uid && cleanDisp && cleanRowName && cleanDisp === cleanRowName)) {
       foundRow = i + 1;
-      department = data[i][2];
-      title = data[i][3];
-      officialSender = data[i][4];
+      teacherName = rowName;
+      rawDept = String(data[i][3] || '').trim();
       break;
     }
   }
@@ -1455,45 +1443,65 @@ function registerOrUpdateMember(sheet, userId, displayName, timestamp) {
   const timeStr = Utilities.formatDate(timestamp, 'GMT+8', 'yyyy-MM-dd HH:mm:ss');
 
   if (foundRow > 0) {
-    sheet.getRange(foundRow, 2).setValue(displayName);
-    sheet.getRange(foundRow, 6).setValue(timeStr);
+    if (userId) teacherSheet.getRange(foundRow, 6).setValue(userId);
+    teacherSheet.getRange(foundRow, 7).setValue(displayName);
   } else {
-    sheet.appendRow([userId, displayName, '', '', '', timeStr]);
+    // 群組首次發言且尚未建立資料之人員：寫入 Teacher_List（接收通知暫為 FALSE，待補 Email 與 D 欄身分）
+    teacherSheet.appendRow([
+      displayName,
+      '',
+      false,
+      '',
+      '由群組發言自動新增（待補Email與身分）',
+      userId,
+      displayName,
+      timeStr
+    ]);
   }
 
-  let finalSender = officialSender;
-  if (!finalSender) {
-    if (department) {
-      finalSender = `${department} (${displayName})`;
-    } else {
-      finalSender = displayName;
-    }
-  }
+  const cleanDept = (rawDept && rawDept !== '待確認處室' && rawDept !== '一般科別') ? rawDept : '';
+  const tags = parseRoleTags(cleanDept);
+  const primaryDept = tags.length > 0 ? tags[0] : '';
+  const nameToShow = teacherName || displayName;
+  const finalSender = primaryDept ? `${primaryDept} (${nameToShow})` : nameToShow;
 
   return {
-    department: department,
-    title: title,
+    department: primaryDept,
+    title: cleanDept,
     officialSender: finalSender
   };
 }
 
-function getMemberDirectorySummary(sheet) {
-  if (!sheet) return '尚未建立 Member_Directory 工作表。';
-  const data = sheet.getDataRange().getValues();
-  if (data.length <= 1) return '目前群組名冊中尚未有任何人員發言紀錄。';
+function getMemberDirectorySummary(teacherSheet) {
+  if (!teacherSheet) return '尚未建立 Teacher_List 工作表。';
+  const data = teacherSheet.getDataRange().getValues();
+  if (data.length <= 1) return '目前 Teacher_List 中尚未有任何人員資料。';
 
-  let total = data.length - 1;
-  let unsetCount = 0;
+  let total = 0;
+  let unsetDeptCount = 0;
+  let boundCount = 0;
   let listStr = '';
 
   for (let i = 1; i < data.length; i++) {
-    const name = data[i][1] || '未知名稱';
-    const dept = data[i][2] || '[未設定處室]';
-    if (!data[i][2]) unsetCount++;
-    listStr += `• ${name} 處室：${dept}\n`;
+    const name = String(data[i][0] || '').trim() || String(data[i][6] || '').trim() || '未知名稱';
+    const email = String(data[i][1] || '').trim();
+    const dept = String(data[i][3] || '').trim();
+    const uid = String(data[i][5] || '').trim();
+    if (!name && !email && !uid) continue;
+
+    total++;
+    if (!dept) unsetDeptCount++;
+    if (uid) boundCount++;
+    if (total <= 30) {
+      listStr += `• ${name}｜${dept || '[未設身分]'}｜${uid ? '已綁LINE' : '未綁LINE'}\n`;
+    }
   }
 
-  return `【群組發言人與單位名冊】\n總計已記錄 ${total} 位發言人（其中 ${unsetCount} 位待設定處室）：\n\n${listStr}\n提示：請至 Google 試算表「Member_Directory」分頁填寫對應處室，系統將自動以該處室名義發文！`;
+  const moreNote = total > 30 ? `\n（僅顯示前 30 位，共 ${total} 位）` : '';
+  return `【全校教師與群組人員名冊 (Teacher_List)】\n` +
+         `總計 ${total} 位（已綁定 LINE：${boundCount} 位；待設定 D 欄身分：${unsetDeptCount} 位）：\n\n` +
+         `${listStr}${moreNote}\n\n` +
+         `提示：可直接在試算表「Teacher_List」D 欄填寫身分標籤（如：自然科、高一導師），或使用試算表選單「竹林通報管理 > 教師身分標籤編輯器」！`;
 }
 
 // ==========================
@@ -1954,18 +1962,17 @@ function initTeacherSheet(ss) {
     '教師姓名 (Name)',
     '電子信箱 (Email)',
     '接收通知 (IsActive)',
-    '任教科別/處室 (Department)',
+    '科別/處室/身分標籤 (Department / Role_Tags)',
     '備註說明 (Notes)',
     'LINE UID (user_id)',
     'LINE 暱稱 (display_name)',
-    '綁定時間 (bound_at)',
-    '職稱/身分標籤 (Role_Tags)'
+    '綁定時間 (bound_at)'
   ]);
   return sheet;
 }
 
 // ==========================
-// 13. 發送對象標籤篩選、LIFF 發文預覽修改與 Member 試算表標籤編輯器
+// 13. 發送對象標籤篩選、LIFF 發文預覽修改與試算表 D 欄標籤編輯器（統一以 Teacher_List 為主檔）
 // ==========================
 function parseRoleTags(rawStr) {
   if (!rawStr) return [];
@@ -1995,78 +2002,32 @@ function isAllAudience(audienceList) {
   return normalized.length === 1 && normalized[0] === 'ALL';
 }
 
-function getMemberLookupMap(memberSheet) {
-  const byUid = {};
-  const byName = {};
-  if (!memberSheet) return { byUid: byUid, byName: byName, rows: [] };
-
-  const data = memberSheet.getDataRange().getValues();
-  const rows = [];
-  for (let i = 1; i < data.length; i++) {
-    const uid = (data[i][0] || '').toString().trim();
-    const displayName = (data[i][1] || '').toString().trim();
-    const dept = (data[i][2] || '').toString().trim();
-    const title = (data[i][3] || '').toString().trim();
-    const officialSender = (data[i][4] || '').toString().trim();
-    const lastSeen = data[i][5];
-    const tags = Array.from(new Set([
-      ...parseRoleTags(dept),
-      ...parseRoleTags(title)
-    ]));
-    const entry = {
-      rowIndex: i + 1,
-      userId: uid,
-      displayName: displayName,
-      department: dept,
-      title: title,
-      officialSender: officialSender,
-      lastSeen: lastSeen,
-      tags: tags
-    };
-    rows.push(entry);
-    if (uid) byUid[uid] = entry;
-    if (displayName) byName[displayName.replace(/\s+|老師/g, '').toLowerCase()] = entry;
-  }
-  return { byUid: byUid, byName: byName, rows: rows };
-}
-
-function getTeacherRecipientsWithTags(teacherSheet, memberSheet) {
+function getTeacherRecipientsWithTags(teacherSheet) {
   if (!teacherSheet) return [];
   const data = teacherSheet.getDataRange().getValues();
-  const memberLookup = getMemberLookupMap(memberSheet);
   const recipients = [];
 
   for (let i = 1; i < data.length; i++) {
     const name = (data[i][0] || '').toString().trim();
     const email = (data[i][1] || '').toString().trim();
     const enabled = data[i][2];
-    const dept = (data[i][3] || '').toString().trim();
+    const colDRaw = (data[i][3] || '').toString().trim();
     const uid = (data[i][5] || '').toString().trim();
     const displayName = (data[i][6] || '').toString().trim();
-    const roleTagsRaw = (data[i][8] || '').toString().trim();
 
     const isActive = (enabled === true || enabled === 'TRUE' || enabled === '');
     if (!email || !isActive) continue;
 
-    const cleanNameKey = name.replace(/\s+|老師/g, '').toLowerCase();
-    const matchedMember = (uid && memberLookup.byUid[uid]) ||
-                          (cleanNameKey && memberLookup.byName[cleanNameKey]) ||
-                          null;
-
-    const combinedTags = Array.from(new Set([
-      ...parseRoleTags(dept),
-      ...parseRoleTags(roleTagsRaw),
-      ...(matchedMember ? matchedMember.tags : [])
-    ]));
+    const tags = parseRoleTags(colDRaw).filter(t => t !== '待確認處室' && t !== '一般科別');
 
     recipients.push({
       rowIndex: i + 1,
       name: name || email,
       email: email,
-      department: dept,
+      department: colDRaw,
       userId: uid,
       displayName: displayName,
-      tags: combinedTags
+      tags: tags
     });
   }
   return recipients;
@@ -2099,21 +2060,12 @@ function doesItemMatchTeacher(item, teacher) {
 function getAudienceOptions() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet);
 
   const tagCounts = {};
   activeTeachers.forEach(t => {
     (t.tags || []).forEach(tag => {
       tagCounts[tag] = (tagCounts[tag] || 0) + 1;
-    });
-  });
-
-  // 也納入 Member_Directory 中尚未在 Teacher_List 出現的自訂身分標籤（顯示 0 人或實際人數）
-  const memberLookup = getMemberLookupMap(memberSheet);
-  memberLookup.rows.forEach(m => {
-    (m.tags || []).forEach(tag => {
-      if (!(tag in tagCounts)) tagCounts[tag] = 0;
     });
   });
 
@@ -2130,8 +2082,7 @@ function getAudienceOptions() {
 function previewAudienceRecipients(selectedTags) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet, memberSheet);
+  const activeTeachers = getTeacherRecipientsWithTags(teacherSheet);
   const targets = normalizeTargetAudienceList(selectedTags);
 
   if (isAllAudience(targets)) {
@@ -2270,7 +2221,6 @@ function buildLiffPortalUrl(userId, tab) {
 function authenticateLiffRequest(authPayload) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
   const payload = authPayload || {};
 
   let verifiedUid = '';
@@ -2298,7 +2248,7 @@ function authenticateLiffRequest(authPayload) {
           name: data[i][0],
           email: data[i][1],
           isActive: (data[i][2] === true || data[i][2] === 'TRUE'),
-          department: data[i][3] || '一般科別',
+          department: data[i][3] || '',
           notes: data[i][4],
           userId: data[i][5] || `MANUAL_${i + 1}`,
           displayName: data[i][6] || data[i][0]
@@ -2309,24 +2259,22 @@ function authenticateLiffRequest(authPayload) {
     }
   }
 
-  const memberLookup = getMemberLookupMap(memberSheet);
-  const memberEntry = verifiedUid ? memberLookup.byUid[verifiedUid] : null;
-  const resolvedName = (profile && profile.name) || displayName || (memberEntry && memberEntry.displayName) || '';
-  const resolvedDept = (memberEntry && memberEntry.department) || (profile && profile.department) || '';
+  const rawDept = (profile && profile.department && profile.department !== '待確認處室' && profile.department !== '一般科別')
+    ? profile.department
+    : '';
+  const roleTags = parseRoleTags(rawDept);
+  const resolvedName = (profile && profile.name) || displayName || '';
 
   return {
     authenticated: Boolean(verifiedUid || profile),
     userId: verifiedUid,
     name: resolvedName || '教師同仁',
     displayName: displayName || (profile && profile.displayName) || resolvedName,
-    department: resolvedDept,
+    department: roleTags[0] || '',
     email: profile ? profile.email : '',
     isBound: Boolean(profile),
     isAdmin: verifiedUid ? isUserAdmin(verifiedUid) : false,
-    roleTags: Array.from(new Set([
-      ...(resolvedDept ? parseRoleTags(resolvedDept) : []),
-      ...(memberEntry ? memberEntry.tags : [])
-    ]))
+    roleTags: roleTags
   };
 }
 
@@ -2359,8 +2307,6 @@ function resolveLiffContext(authPayload) {
   if (!rawSheet) rawSheet = initRawSheet(ss);
   let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
   if (!teacherSheet) teacherSheet = initTeacherSheet(ss);
-  let memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  if (!memberSheet) memberSheet = initMemberSheet(ss);
 
   const user = authenticateLiffRequest(authPayload);
   const audience = getAudienceOptions();
@@ -2377,7 +2323,6 @@ function submitLiffPost(authPayload, postData) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let rawSheet = ss.getSheetByName(SHEET_RAW);
   if (!rawSheet) rawSheet = initRawSheet(ss);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
 
   const user = authenticateLiffRequest(authPayload);
@@ -2394,7 +2339,7 @@ function submitLiffPost(authPayload, postData) {
   const targetList = normalizeTargetAudienceList(postData && postData.targetTags);
   const targetStr = isAllAudience(targetList) ? 'ALL' : targetList.join(',');
   const boundProfile = findTeacherProfileByUid(teacherSheet, user.userId);
-  const senderInfo = resolvePostSenderAffiliation(memberSheet, user.userId, user.name, boundProfile);
+  const senderInfo = resolvePostSenderAffiliation(teacherSheet, user.userId, user.name, boundProfile);
 
   const timestamp = new Date();
   const messageId = `LIFF_${Utilities.getUuid().substring(0, 8)}`;
@@ -2522,21 +2467,14 @@ function generateLiffAiDigestPreview(authPayload) {
   };
 }
 
-// --- [試算表 Member / 教師身分標籤編輯器後端 API] ---
+// --- [試算表教師 D 欄身分標籤編輯器後端 API & 舊版整併工具] ---
 function getMemberEditorBootstrap() {
   ensureAllSheetSchemas();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-  const memberLookup = getMemberLookupMap(memberSheet);
 
   const people = [];
-  const seenUids = new Set();
   const tagCounts = {};
-
-  const recordTag = (t) => {
-    tagCounts[t] = (tagCounts[t] || 0) + 1;
-  };
 
   if (teacherSheet) {
     const tData = teacherSheet.getDataRange().getValues();
@@ -2544,63 +2482,27 @@ function getMemberEditorBootstrap() {
       const name = (tData[i][0] || '').toString().trim();
       const email = (tData[i][1] || '').toString().trim();
       const isActive = (tData[i][2] === true || tData[i][2] === 'TRUE' || tData[i][2] === '');
-      const dept = (tData[i][3] || '').toString().trim();
+      const colDRaw = (tData[i][3] || '').toString().trim();
       const uid = (tData[i][5] || '').toString().trim();
       const displayName = (tData[i][6] || '').toString().trim();
-      const roleTagsRaw = (tData[i][8] || '').toString().trim();
-      if (!name && !email) continue;
+      if (!name && !email && !uid) continue;
 
-      if (uid) seenUids.add(uid);
-      const cleanNameKey = name.replace(/\s+|老師/g, '').toLowerCase();
-      const matchedMember = (uid && memberLookup.byUid[uid]) ||
-                            (cleanNameKey && memberLookup.byName[cleanNameKey]) ||
-                            null;
-
-      const editableTags = parseRoleTags(roleTagsRaw);
-      const memberTags = matchedMember ? parseRoleTags(matchedMember.title) : [];
-      const allTags = Array.from(new Set([...editableTags, ...memberTags]));
-      allTags.forEach(recordTag);
-      parseRoleTags(dept).forEach(d => { if (!allTags.includes(d)) recordTag(d); });
+      const tags = parseRoleTags(colDRaw).filter(t => t !== '待確認處室' && t !== '一般科別');
+      tags.forEach(t => {
+        tagCounts[t] = (tagCounts[t] || 0) + 1;
+      });
 
       people.push({
-        sourceType: 'teacher',
         rowIndex: i + 1,
-        memberRowIndex: matchedMember ? matchedMember.rowIndex : null,
         userId: uid,
         name: name || displayName || email,
         displayName: displayName,
         email: email,
-        department: dept || (matchedMember ? matchedMember.department : ''),
         isActive: isActive,
-        tags: allTags
+        tags: tags
       });
     }
   }
-
-  // 也列出尚未加入 Teacher_List 的 Member_Directory 發言人
-  memberLookup.rows.forEach(m => {
-    if (m.userId && seenUids.has(m.userId)) return;
-    const cleanNameKey = m.displayName.replace(/\s+|老師/g, '').toLowerCase();
-    const alreadyInPeople = people.some(p => p.name.replace(/\s+|老師/g, '').toLowerCase() === cleanNameKey);
-    if (alreadyInPeople) return;
-
-    const mTags = parseRoleTags(m.title);
-    mTags.forEach(recordTag);
-    parseRoleTags(m.department).forEach(d => { if (!mTags.includes(d)) recordTag(d); });
-
-    people.push({
-      sourceType: 'member',
-      rowIndex: m.rowIndex,
-      memberRowIndex: m.rowIndex,
-      userId: m.userId,
-      name: m.displayName || '未知名稱',
-      displayName: m.displayName,
-      email: '',
-      department: m.department,
-      isActive: false,
-      tags: mTags
-    });
-  });
 
   const existingTags = Object.keys(tagCounts)
     .sort((a, b) => tagCounts[b] - tagCounts[a] || a.localeCompare(b, 'zh-Hant'))
@@ -2619,27 +2521,20 @@ function mutatePersonTag(personRef, tagName, isRemove) {
   ensureAllSheetSchemas();
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
-  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
-
-  const updateCellTags = (sheet, rowIdx, colIdx) => {
-    const raw = (sheet.getRange(rowIdx, colIdx).getValue() || '').toString();
-    let tags = parseRoleTags(raw);
-    if (isRemove) {
-      tags = tags.filter(t => t !== cleanTag);
-    } else if (!tags.includes(cleanTag)) {
-      tags.push(cleanTag);
-    }
-    sheet.getRange(rowIdx, colIdx).setValue(tags.join('、'));
-  };
-
-  if (personRef.sourceType === 'teacher' && teacherSheet && personRef.rowIndex > 1) {
-    updateCellTags(teacherSheet, personRef.rowIndex, 9);
+  if (!teacherSheet || !personRef || !personRef.rowIndex || personRef.rowIndex <= 1) {
+    throw new Error('找不到對應的教師資料列！');
   }
-  if (personRef.memberRowIndex && memberSheet && personRef.memberRowIndex > 1) {
-    updateCellTags(memberSheet, personRef.memberRowIndex, 4);
-  } else if (personRef.sourceType === 'member' && memberSheet && personRef.rowIndex > 1) {
-    updateCellTags(memberSheet, personRef.rowIndex, 4);
+
+  // 直接讀寫 Teacher_List 第 4 欄 (D 欄)
+  const raw = (teacherSheet.getRange(personRef.rowIndex, 4).getValue() || '').toString();
+  let tags = parseRoleTags(raw).filter(t => t !== '待確認處室' && t !== '一般科別');
+
+  if (isRemove) {
+    tags = tags.filter(t => t !== cleanTag);
+  } else if (!tags.includes(cleanTag)) {
+    tags.push(cleanTag);
   }
+  teacherSheet.getRange(personRef.rowIndex, 4).setValue(tags.join('、'));
 
   return getMemberEditorBootstrap();
 }
@@ -2650,4 +2545,75 @@ function addTagToPerson(personRef, tagName) {
 
 function removeTagFromPerson(personRef, tagName) {
   return mutatePersonTag(personRef, tagName, true);
+}
+
+function migrateMemberDirectoryToTeacherList() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const memberSheet = ss.getSheetByName(SHEET_MEMBERS);
+  let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
+  if (!teacherSheet) teacherSheet = initTeacherSheet(ss);
+
+  if (!memberSheet) {
+    return '目前試算表中沒有舊版 Member_Directory 分頁，無需整併（系統已統一使用 Teacher_List）。';
+  }
+
+  const mData = memberSheet.getDataRange().getValues();
+  if (mData.length <= 1) {
+    return '舊版 Member_Directory 內無任何人員資料，無需匯入。';
+  }
+
+  const tData = teacherSheet.getDataRange().getValues();
+  let updatedCount = 0;
+  let appendedCount = 0;
+
+  for (let m = 1; m < mData.length; m++) {
+    const uid = String(mData[m][0] || '').trim();
+    const dispName = String(mData[m][1] || '').trim();
+    const dept = String(mData[m][2] || '').trim();
+    const title = String(mData[m][3] || '').trim();
+    const officialSender = String(mData[m][4] || '').trim();
+    if (!uid && !dispName) continue;
+
+    const mergedTags = Array.from(new Set([...parseRoleTags(dept), ...parseRoleTags(title)]));
+    const cleanDisp = dispName.replace(/\s+|老師/g, '').toLowerCase();
+
+    let matchRow = -1;
+    for (let t = 1; t < tData.length; t++) {
+      const tUid = String(tData[t][5] || '').trim();
+      const tName = String(tData[t][0] || '').replace(/\s+|老師/g, '').toLowerCase();
+      const tDisp = String(tData[t][6] || '').replace(/\s+|老師/g, '').toLowerCase();
+      if ((uid && tUid === uid) || (cleanDisp && (tName === cleanDisp || tDisp === cleanDisp))) {
+        matchRow = t + 1;
+        break;
+      }
+    }
+
+    if (matchRow > 0) {
+      if (uid && !tData[matchRow - 1][5]) teacherSheet.getRange(matchRow, 6).setValue(uid);
+      if (dispName && !tData[matchRow - 1][6]) teacherSheet.getRange(matchRow, 7).setValue(dispName);
+      if (mergedTags.length > 0) {
+        const curTags = parseRoleTags(tData[matchRow - 1][3]).filter(x => x !== '待確認處室' && x !== '一般科別');
+        const nextTags = Array.from(new Set([...curTags, ...mergedTags]));
+        teacherSheet.getRange(matchRow, 4).setValue(nextTags.join('、'));
+        tData[matchRow - 1][3] = nextTags.join('、');
+      }
+      updatedCount++;
+    } else {
+      const newRow = [
+        dispName || '未知名稱',
+        '',
+        false,
+        mergedTags.join('、'),
+        officialSender ? `原Member名冊匯入(${officialSender})` : '由舊Member_Directory整併匯入',
+        uid,
+        dispName,
+        ''
+      ];
+      teacherSheet.appendRow(newRow);
+      tData.push(newRow);
+      appendedCount++;
+    }
+  }
+
+  return `整併完成！\n• 更新既有人員（同步UID與D欄標籤）：${updatedCount} 筆\n• 新增人員至 Teacher_List：${appendedCount} 筆\n\n確認資料無誤後，您可直接刪除舊的 Member_Directory 分頁！`;
 }
