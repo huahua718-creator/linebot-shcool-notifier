@@ -2039,9 +2039,24 @@ function doesTagMatchTeacherTag(targetTag, teacherTag) {
   if (!t1 || !t2) return false;
   if (t1 === t2) return true;
 
+  const normTarget = t1.replace(/^全體?/, '');
+  if (normTarget === t2) return true;
+
+  // 年級群組導師匹配：「全高一導師 / 高一導師」可匹配「高一忠導師」、「高一孝導師」等
+  const gradeMatch = normTarget.match(/^(高一|高二|高三|國一|國二|國三)導師$/);
+  if (gradeMatch) {
+    const grade = gradeMatch[1];
+    return t2.startsWith(grade) && t2.endsWith('導師');
+  }
+
+  // 「全體導師 / 導師」匹配所有「*導師」
+  if (normTarget === '導師' && t2.endsWith('導師')) {
+    return true;
+  }
+
   // 若非「導師」身分，允許「自然科教師」對應「自然科」
   if (!t1.includes('導師') && !t2.includes('導師')) {
-    const base1 = t1.replace(/(教師|老師)$/g, '');
+    const base1 = normTarget.replace(/(教師|老師)$/g, '');
     const base2 = t2.replace(/(教師|老師)$/g, '');
     if (base1 && base1 === base2) return true;
   }
@@ -2062,15 +2077,43 @@ function getAudienceOptions() {
   const teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
   const activeTeachers = getTeacherRecipientsWithTags(teacherSheet);
 
+  const discoveredTags = new Set();
+  const gradeHomerooms = ['高一', '高二', '高三', '國一', '國二', '國三'];
+
+  if (teacherSheet) {
+    const allData = teacherSheet.getDataRange().getValues();
+    for (let i = 1; i < allData.length; i++) {
+      const colTags = parseRoleTags(allData[i][3]).filter(t => t !== '待確認處室' && t !== '一般科別');
+      colTags.forEach(tag => {
+        discoveredTags.add(tag);
+        if (tag.endsWith('導師')) {
+          discoveredTags.add('全體導師');
+          gradeHomerooms.forEach(g => {
+            if (tag.startsWith(g)) discoveredTags.add(`全${g}導師`);
+          });
+        }
+      });
+    }
+  }
+
   const tagCounts = {};
-  activeTeachers.forEach(t => {
-    (t.tags || []).forEach(tag => {
-      tagCounts[tag] = (tagCounts[tag] || 0) + 1;
+  discoveredTags.forEach(tag => {
+    let matchCount = 0;
+    activeTeachers.forEach(t => {
+      if ((t.tags || []).some(tTag => doesTagMatchTeacherTag(tag, tTag))) {
+        matchCount++;
+      }
     });
+    tagCounts[tag] = matchCount;
   });
 
   const tags = Object.keys(tagCounts)
-    .sort((a, b) => tagCounts[b] - tagCounts[a] || a.localeCompare(b, 'zh-Hant'))
+    .sort((a, b) => {
+      const aGroup = a.startsWith('全') ? 1 : 0;
+      const bGroup = b.startsWith('全') ? 1 : 0;
+      if (aGroup !== bGroup) return bGroup - aGroup;
+      return tagCounts[b] - tagCounts[a] || a.localeCompare(b, 'zh-Hant');
+    })
     .map(tag => ({ tag: tag, count: tagCounts[tag] }));
 
   return {
