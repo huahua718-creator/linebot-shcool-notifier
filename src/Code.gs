@@ -348,8 +348,8 @@ function doPost(e) {
         continue;
       }
 
-      const affiliation = registerOrUpdateMember(teacherSheet, userId, rawSenderName, timestamp);
       const payload = extractMessagePayload(message, timestamp);
+      const affiliation = registerOrUpdateMember(teacherSheet, userId, rawSenderName, timestamp, payload.textContent);
 
       const sessionGroupId = generateSessionGroupId(rawSheet, affiliation.officialSender, timestamp);
 
@@ -1417,15 +1417,19 @@ function fallbackRuleFilter(rows) {
 // ==========================
 // 10. 人員身分識別與群組發言自動對照（統一維護於 Teacher_List）
 // ==========================
-function registerOrUpdateMember(teacherSheet, userId, displayName, timestamp) {
+function registerOrUpdateMember(teacherSheet, userId, displayName, timestamp, messageHint) {
   if (!teacherSheet) return { department: '', title: '', officialSender: displayName };
 
   const data = teacherSheet.getDataRange().getValues();
   let foundRow = -1;
   let teacherName = '';
   let rawDept = '';
+  let existingDispName = '';
+  let existingNotes = '';
 
-  const cleanDisp = (displayName || '').replace(/\s+|老師/g, '').toLowerCase();
+  const cleanDisp = (displayName && displayName !== '群組同仁')
+    ? displayName.replace(/\s+|老師/g, '').toLowerCase()
+    : '';
 
   for (let i = 1; i < data.length; i++) {
     const uid = String(data[i][5] || '').trim();
@@ -1436,23 +1440,38 @@ function registerOrUpdateMember(teacherSheet, userId, displayName, timestamp) {
       foundRow = i + 1;
       teacherName = rowName;
       rawDept = String(data[i][3] || '').trim();
+      existingNotes = String(data[i][4] || '').trim();
+      existingDispName = String(data[i][6] || '').trim();
       break;
     }
   }
 
   const timeStr = Utilities.formatDate(timestamp, 'GMT+8', 'yyyy-MM-dd HH:mm:ss');
+  const snippet = (messageHint || '').toString().replace(/\s+/g, ' ').trim().substring(0, 30);
 
   if (foundRow > 0) {
     if (userId) teacherSheet.getRange(foundRow, 6).setValue(userId);
-    teacherSheet.getRange(foundRow, 7).setValue(displayName);
+    if (displayName && (displayName !== '群組同仁' || !existingDispName)) {
+      teacherSheet.getRange(foundRow, 7).setValue(displayName);
+      if (!teacherName || teacherName === '群組同仁') {
+        teacherSheet.getRange(foundRow, 1).setValue(displayName);
+        teacherName = displayName;
+      }
+    }
+    if (teacherName === '群組同仁' && snippet && existingNotes.indexOf('訊息線索') === -1) {
+      teacherSheet.getRange(foundRow, 5).setValue(`由群組發言自動新增（待補姓名與Email）｜線索：${snippet}`);
+    }
   } else {
-    // 群組首次發言且尚未建立資料之人員：寫入 Teacher_List（接收通知暫為 FALSE，待補 Email 與 D 欄身分）
+    // 群組首次發言且尚未建立資料之人員：寫入 Teacher_List（接收通知暫為 FALSE，待管理員手動補填姓名、Email 與 D 欄身分）
+    const noteText = snippet
+      ? `由群組發言自動新增（待補Email與身分）｜線索：${snippet}`
+      : '由群組發言自動新增（待補Email與身分）';
     teacherSheet.appendRow([
       displayName,
       '',
       false,
       '',
-      '由群組發言自動新增（待補Email與身分）',
+      noteText,
       userId,
       displayName,
       timeStr
@@ -1462,7 +1481,7 @@ function registerOrUpdateMember(teacherSheet, userId, displayName, timestamp) {
   const cleanDept = (rawDept && rawDept !== '待確認處室' && rawDept !== '一般科別') ? rawDept : '';
   const tags = parseRoleTags(cleanDept);
   const primaryDept = tags.length > 0 ? tags[0] : '';
-  const nameToShow = teacherName || displayName;
+  const nameToShow = (teacherName && teacherName !== '群組同仁') ? teacherName : displayName;
   const finalSender = primaryDept ? `${primaryDept} (${nameToShow})` : nameToShow;
 
   return {
@@ -1863,17 +1882,29 @@ function notifyAdmin(message) {
 }
 
 function getUserDisplayName(source) {
-  if (source.userId && LINE_CHANNEL_ACCESS_TOKEN) {
+  if (!source || !source.userId || !LINE_CHANNEL_ACCESS_TOKEN) return '群組同仁';
+
+  // 未加好友的群組發言人需優先使用 Group / Room Member Profile API 才能取得暱稱
+  const urlsToTry = [];
+  if (source.type === 'group' && source.groupId) {
+    urlsToTry.push(`https://api.line.me/v2/bot/group/${source.groupId}/member/${source.userId}`);
+  } else if (source.type === 'room' && source.roomId) {
+    urlsToTry.push(`https://api.line.me/v2/bot/room/${source.roomId}/member/${source.userId}`);
+  }
+  urlsToTry.push(`https://api.line.me/v2/bot/profile/${source.userId}`);
+
+  for (let i = 0; i < urlsToTry.length; i++) {
     try {
-      const url = `https://api.line.me/v2/bot/profile/${source.userId}`;
-      const res = UrlFetchApp.fetch(url, {
+      const res = UrlFetchApp.fetch(urlsToTry[i], {
         headers: { 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
         muteHttpExceptions: true
       });
-      const data = JSON.parse(res.getContentText());
-      return data.displayName || '群組同仁';
+      if (res.getResponseCode() === 200) {
+        const data = JSON.parse(res.getContentText());
+        if (data && data.displayName) return data.displayName;
+      }
     } catch (e) {
-      return '群組同仁';
+      // 繼續嘗試下一個端點或回退預設稱謂
     }
   }
   return '群組同仁';
