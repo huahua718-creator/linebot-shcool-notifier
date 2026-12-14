@@ -13,6 +13,7 @@ const DRIVE_FOLDER_ID = SCRIPT_PROPERTIES.getProperty('DRIVE_FOLDER_ID'); // 存
 const ADMIN_USER_ID = SCRIPT_PROPERTIES.getProperty('ADMIN_USER_ID');     // 管理員 LINE User ID (選填)
 const TARGET_GROUP_ID = SCRIPT_PROPERTIES.getProperty('TARGET_GROUP_ID'); // 指定監聽的群組ID (選填)
 const LIFF_ID = SCRIPT_PROPERTIES.getProperty('LIFF_ID');                 // LINE LIFF ID (選填，供LIFF發文預覽介面使用)
+const INBOX_LIFF_ID = SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID');     // 教師收件 LIFF ID (選填，供「上傳文件」按鈕使用)
 
 const SHEET_RAW = 'Raw_Messages';           // 原始接收訊息表
 const SHEET_TEACHERS = 'Teacher_List';      // 教師Email通訊錄
@@ -89,9 +90,11 @@ function showLiffSetupDialog() {
   } catch (e) {
     webAppUrl = '';
   }
+  const inboxId = String(INBOX_LIFF_ID || SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID') || '').trim();
   const msg = `【LIFF / Web App 部署參考】\n\n` +
               `1. Web App 網址（可設為 LINE Developers > LIFF > Endpoint URL）：\n${webAppUrl || '(尚未部署為 Web App，請點右上角 部署 > 新增部署)'}\n\n` +
-              `2. 目前指令碼屬性 LIFF_ID：\n${LIFF_ID || '(尚未設定，系統將自動改用 Web App 個人化授權網址)'}\n\n` +
+              `2. 目前指令碼屬性 LIFF_ID（發文預覽）：\n${LIFF_ID || '(尚未設定，系統將自動改用 Web App 個人化授權網址)'}\n\n` +
+              `3. 目前指令碼屬性 INBOX_LIFF_ID（教師收件）：\n${inboxId || '(尚未設定；設定後選單將自動顯示「上傳文件」按鈕)'}\n\n` +
               `提示：在 Apps Script 專案中建立名為 "LiffApp" 與 "MemberTagEditor" 的 HTML 檔案後重新部署即可使用！`;
   SpreadsheetApp.getUi().alert('LIFF 與 Web App 設定資訊', msg, SpreadsheetApp.getUi().ButtonSet.OK);
 }
@@ -467,6 +470,18 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, tea
     setUserPostMode(userId, false);
     const previewMsg = buildPreviewMessage(rawSheet, isAdmin);
     replyForUser(event.replyToken, userId, boundProfile, previewMsg);
+    return;
+  }
+
+  // 2-1. 全體開放指令：【上傳文件】 (!upload) — 開啟多科收件 LIFF
+  if (textLower === '!upload' || textLower === '上傳文件' || textLower === '收件' || textLower === '繳交文件') {
+    setUserPostMode(userId, false);
+    const inboxUrl = buildInboxLiffUrl();
+    if (inboxUrl) {
+      replyForUser(event.replyToken, userId, boundProfile, `【教師文件收件】\n請點擊以下連結開啟收件介面，依科別與項目上傳檔案：\n${inboxUrl}`);
+    } else {
+      replyForUser(event.replyToken, userId, boundProfile, '尚未設定收件 LIFF（INBOX_LIFF_ID），請管理員至 GAS「專案設定 > 指令碼屬性」新增 INBOX_LIFF_ID 後即可啟用。');
+    }
     return;
   }
 
@@ -1546,11 +1561,16 @@ function getQuickReplyForUser(userId, boundProfile) {
   const liffBtn = liffUrl
     ? [{ type: 'action', action: { type: 'uri', label: '開啟LIFF發文', uri: liffUrl } }]
     : [];
+  const inboxUrl = buildInboxLiffUrl();
+  const inboxBtn = inboxUrl
+    ? [{ type: 'action', action: { type: 'uri', label: '上傳文件', uri: inboxUrl } }]
+    : [];
 
   if (isAdmin) {
     return {
       items: [
         ...liffBtn,
+        ...inboxBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: '試寄給我', text: '!testmail' } },
@@ -1565,6 +1585,7 @@ function getQuickReplyForUser(userId, boundProfile) {
     return {
       items: [
         ...liffBtn,
+        ...inboxBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
@@ -1603,11 +1624,14 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
   const isAdmin = isUserAdmin(userId);
   const liffUrl = buildLiffPortalUrl(userId, 'post');
   const liffLine = liffUrl ? `\n• 開啟 LIFF 發文預覽工作台：\n  ${liffUrl}\n` : '';
+  const inboxUrl = buildInboxLiffUrl();
+  const inboxLine = inboxUrl ? `\n• 上傳文件（多科收件 LIFF）：\n  ${inboxUrl}\n` : '';
 
   if (isAdmin) {
     const adminMenuText = `【召集人通報秘書・管理員審核控制台】\n` +
                           `您好 管理員！您可以透過 LIFF 工作台或指令操作：\n` +
-                          `${liffLine}\n` +
+                          `${liffLine}${inboxLine}\n` +
+                          `${inboxUrl ? '• 上傳文件 (!upload)：開啟收件 LIFF 上傳各科文件\n' : ''}` +
                           `• 發布公告 (!post)：透過對話框投稿文章進入下次派報\n` +
                           `• 預覽信件 (!preview)：查看即將發出之公告清單並選擇項目\n` +
                           `• 試寄給我 (!testmail)：將挑選好的內容先寄給您看版面\n` +
@@ -1626,9 +1650,10 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
                         `您目前已完成身分綁定：\n` +
                         `• 通知信箱：${boundProfile.email}\n` +
                         `• 所屬處室：${boundProfile.department}\n` +
-                        `${liffLine}\n` +
+                        `${liffLine}${inboxLine}\n` +
                         `【開放使用功能】：\n` +
                         `• 開啟LIFF發文：網頁介面發文、指定接收對象、預覽與修改\n` +
+                        `${inboxUrl ? '• 上傳文件 (!upload)：開啟收件 LIFF 上傳各科文件\n' : ''}` +
                         `• 發布公告 (!post)：在對話框快速投稿文章/網址\n` +
                         `• 預覽信件 (!preview)：即時預覽下一班報表預計發送內容\n` +
                         `• 修改Email：更換您的公務通知接收信箱\n` +
@@ -1637,8 +1662,9 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
       teacherMenuText = `【校務通報秘書・同仁專區】\n` +
                         `您好 ${rawSenderName} 老師！\n\n` +
                         `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 精準派送至目標同仁信箱。\n` +
-                        `${liffLine}\n` +
+                        `${liffLine}${inboxLine}\n` +
                         `• 點擊【開啟LIFF發文】可使用視覺化發文與指定對象功能\n` +
+                        `${inboxUrl ? '• 點擊【上傳文件】可開啟收件 LIFF 上傳各科文件\n' : ''}` +
                         `• 點擊【發布公告】或【預覽信件】可快速操作\n` +
                         `• 點擊【身分綁定】可綁定您的教師姓名與通知信箱！`;
     }
@@ -2289,6 +2315,12 @@ function buildLiffPortalUrl(userId, tab) {
     return `${webUrl}?page=liff&${params.join('&')}`;
   }
   return '';
+}
+
+function buildInboxLiffUrl() {
+  const id = String(INBOX_LIFF_ID || SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID') || '').trim();
+  if (!id) return '';
+  return `https://liff.line.me/${id}`;
 }
 
 // --- [LIFF 前端 RPC 介面] ---

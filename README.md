@@ -74,7 +74,8 @@ linebot-school-notifier/
 | `GEMINI_API_KEY` | [Google AI Studio](https://aistudio.google.com/) 免費取得的 API Key | **必填** |
 | `DRIVE_FOLDER_ID` | 步驟 2 取得的 Google Drive 資料夾代碼 | **必填** |
 | `ADMIN_USER_ID` | 管理員個人的 LINE User ID（以 `U` 開頭之 33 碼） | 選填（建議設定） |
-| `LIFF_ID` | LINE Developers 建立 LIFF App 後取得之 ID（格式如 `1234567890-abcdefgh`） | 選填（建議設定） |
+| `LIFF_ID` | LINE Developers 建立「發文預覽」LIFF App 後取得之 ID（格式如 `1234567890-abcdefgh`） | 選填（建議設定） |
+| `INBOX_LIFF_ID` | LINE Developers 建立「教師收件（`school-inbox`）」LIFF App 後取得之 ID；設定後對話選單將自動顯示「上傳文件」按鈕 | 選填（收件端整合） |
 
 ---
 
