@@ -1,4 +1,4 @@
-﻿# 📊 訊息分析與 Google Sheets 資料庫欄位架構
+# 📊 訊息分析與 Google Sheets 資料庫欄位架構
 
 本文件依據「學校召集人群組」典型行政訊息特徵進行分析，並制定 Google Sheets 與 Google Drive 的資料結構。
 
