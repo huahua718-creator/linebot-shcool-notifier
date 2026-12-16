@@ -40,6 +40,14 @@ function onOpen(e) {
       .addItem('檢查 / 補齊資料表欄位', 'ensureAllSheetSchemas')
       .addItem('整併舊 Member_Directory 至 Teacher_List', 'runMigrateMemberDirectoryDialog')
       .addSeparator()
+      .addSubMenu(ui.createMenu('教師收件管理（各科獨立表）')
+        .addItem('初始化「科別總控表」與各科試算表', 'inboxSetupSheets')
+        .addItem('產生各科教師首次綁定碼', 'inboxGenerateBindingCodes')
+        .addItem('立即執行各科 AI 待整理歸檔', 'inboxOrganizeAll')
+        .addItem('立即更新各科缺交統計', 'inboxUpdateMissingReport')
+        .addItem('立即發送各科召集人收件報告', 'inboxSendDailyReport')
+        .addItem('安裝收件定時排程（早晚報告＋AI整理）', 'inboxInstallTriggers'))
+      .addSeparator()
       .addItem('查看 LIFF / Web App 網址設定', 'showLiffSetupDialog')
       .addItem('立即測試寄信給管理員', 'testSendEmailToAdmin')
       .addToUi();
@@ -75,7 +83,11 @@ function ensureAllSheetSchemas() {
     teacherSheet.getRange(1, 4).setValue('科別/處室/身分標籤 (Department / Role_Tags)');
   }
 
-  return '資料表欄位檢查完成！（人員身分統一維護於 Teacher_List D 欄，Raw_Messages 已含 target_audience 欄位）';
+  if (typeof inboxSetupMasterSheet_ === 'function') {
+    inboxSetupMasterSheet_();
+  }
+
+  return '資料表欄位檢查完成！（人員身分統一維護於 Teacher_List D 欄，Raw_Messages 已含 target_audience 欄位，並已確認「科別總控表」）';
 }
 
 function runMigrateMemberDirectoryDialog() {
@@ -306,6 +318,9 @@ function doPost(e) {
     const json = JSON.parse(e.postData.contents);
     if (json && json.liffApiAction) {
       return handleLiffHttpApi(json);
+    }
+    if (json && (json.action === 'init' || json.action === 'upload') && typeof handleInboxPost_ === 'function') {
+      return handleInboxPost_(e, json);
     }
     const events = json.events;
     if (!events || events.length === 0) {
