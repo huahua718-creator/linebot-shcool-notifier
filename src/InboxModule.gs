@@ -452,8 +452,49 @@ function inboxTasksForSubjectTeacher_(subject, teacher, subOpenTasks) {
     }));
 }
 
+function inboxLookupMainTeacherByUid_(masterDb, userId) {
+  if (!masterDb || !userId) return null;
+  const sheet = masterDb.getSheetByName('Teacher_List');
+  if (!sheet || sheet.getLastRow() < 2) return null;
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues();
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i][5] || '').trim() === userId) {
+      const name = String(rows[i][0] || '').trim();
+      if (name) return { name };
+    }
+  }
+  return null;
+}
+
+function inboxTryAutoBindFromMain_(subDb, teachers, mainProfile, userId) {
+  if (!mainProfile || !mainProfile.name || !userId) return null;
+  // 同名防呆：僅在該科在職教師中恰有一位同名且尚未綁定他人的教師時，自動補寫 line_user_id。
+  const sameName = teachers.filter(row => row.name === mainProfile.name);
+  if (sameName.length !== 1) return null;
+  const target = sameName[0];
+  if (target.line_user_id && target.line_user_id !== userId) return null;
+  if (!target.line_user_id) {
+    try {
+      inboxWithLock_(() => {
+        const cell = inboxSheet_(subDb, '教師名單').getRange(target.rowNumber, 3);
+        const current = String(cell.getValue() || '').trim();
+        if (!current) {
+          cell.setValue(userId);
+          cell.clearNote();
+        }
+      });
+      target.line_user_id = userId;
+    } catch (e) {
+      console.warn('自動同步 line_user_id 失敗：%s', e.message);
+      return null;
+    }
+  }
+  return target;
+}
+
 function inboxInit_(line) {
   const master = inboxMasterDb_();
+  const mainProfile = inboxLookupMainTeacherByUid_(master, line.sub);
   const subjects = inboxActiveSubjects_(master);
   const boundSubjects = [];
   const boundTasks = [];
@@ -475,7 +516,10 @@ function inboxInit_(line) {
     if (inboxBool_(subCfg.REQUIRE_BIND_CODE)) anyRequiresBindCode = true;
     const teachers = inboxActiveTeachers_(subDb);
     const open = inboxOpenTasks_(subDb);
-    const bound = teachers.find(row => row.line_user_id === line.sub);
+    let bound = teachers.find(row => row.line_user_id === line.sub);
+    if (!bound && mainProfile) {
+      bound = inboxTryAutoBindFromMain_(subDb, teachers, mainProfile, line.sub);
+    }
     if (bound) {
       if (!boundTeacherName) {
         boundTeacherName = bound.name;
@@ -547,9 +591,21 @@ function inboxInit_(line) {
   };
 }
 
-function inboxTeacherForUpload_(subDb, subCfg, userId, body) {
+function inboxTeacherForUpload_(subDb, subCfg, userId, body, masterDb) {
   const roster = inboxActiveTeachers_(subDb);
-  const bound = roster.find(row => row.line_user_id === userId);
+  let bound = roster.find(row => row.line_user_id === userId);
+  if (!bound && masterDb) {
+    const mainProfile = inboxLookupMainTeacherByUid_(masterDb, userId);
+    if (mainProfile) {
+      const sameName = roster.filter(row => row.name === mainProfile.name);
+      if (sameName.length === 1 && !sameName[0].line_user_id) {
+        const matched = sameName[0];
+        const cell = inboxSheet_(subDb, '教師名單').getRange(matched.rowNumber, 3);
+        matched.bindingCell = cell;
+        return matched;
+      }
+    }
+  }
   const requestedId = String(body.teacherId || '').trim();
   const matching = roster.filter(row => row.teacher_id === requestedId);
   const teacher = bound || (matching.length === 1 ? matching[0] : null);
@@ -618,7 +674,7 @@ function inboxUpload_(line, body) {
       }
     }
 
-    const teacher = inboxTeacherForUpload_(subDb, subCfg, line.sub, body);
+    const teacher = inboxTeacherForUpload_(subDb, subCfg, line.sub, body, master);
     const other = body.taskId === INBOX_OTHER_TASK_ID;
     let task = null;
     let folderName = '';
