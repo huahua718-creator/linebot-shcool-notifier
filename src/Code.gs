@@ -1635,8 +1635,242 @@ function replyForUser(replyToken, userId, boundProfile, text) {
   }
 }
 
+function replyFlexForUser(replyToken, userId, boundProfile, flexMessage) {
+  if (!LINE_CHANNEL_ACCESS_TOKEN || !replyToken || !flexMessage) return;
+  try {
+    const url = 'https://api.line.me/v2/bot/message/reply';
+    const messagePayload = Object.assign({}, flexMessage, {
+      quickReply: getQuickReplyForUser(userId, boundProfile)
+    });
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}`
+      },
+      payload: JSON.stringify({
+        replyToken: replyToken,
+        messages: [messagePayload]
+      }),
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) {
+      console.error('replyFlexForUser HTTP ' + res.getResponseCode() + ': ' + res.getContentText());
+    }
+  } catch (e) {
+    console.error('replyFlexForUser 失敗: ' + e.message);
+  }
+}
+
+function buildLiffCardMenuFlex(userId, rawSenderName, boundProfile, isAdmin) {
+  const liffUrl = buildLiffPortalUrl(userId, 'post');
+  const inboxUrl = buildInboxLiffUrl();
+  const displayName = boundProfile ? `${boundProfile.name} 老師` : `${rawSenderName || '同仁'} 老師`;
+  const bindBtnLabel = boundProfile ? '修改通知信箱' : '立即身分綁定';
+  const bindBtnText = boundProfile ? '修改Email' : '身分綁定';
+  const statusLine = boundProfile
+    ? `已綁定｜${boundProfile.department || '一般科別'}`
+    : '尚未綁定 Email，建議先完成綁定';
+
+  const bubbles = [];
+
+  // 卡片 1：校務發文幫手（發文 LIFF）
+  if (liffUrl && /^https:\/\//.test(liffUrl)) {
+    bubbles.push({
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#1E3A5F',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '📢 校務發文幫手', color: '#FFFFFF', weight: 'bold', size: 'lg' },
+          { type: 'text', text: '公告投稿・對象篩選・預覽修改', color: '#CBD5E1', size: 'xs', margin: 'xs' }
+        ]
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: `您好，${displayName}`, weight: 'bold', size: 'sm', color: '#0F172A' },
+          { type: 'text', text: statusLine, size: 'xs', color: boundProfile ? '#0F766E' : '#B45309', wrap: true },
+          { type: 'separator', margin: 'sm' },
+          {
+            type: 'text',
+            text: '透過網頁介面發布公務公告、指定接收群組，自動納入 12:00 / 16:00 半日摘要派報。',
+            size: 'xs',
+            color: '#475569',
+            wrap: true,
+            margin: 'sm'
+          }
+        ]
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#2563EB',
+            height: 'sm',
+            action: { type: 'uri', label: '開啟發文工作台', uri: liffUrl }
+          },
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'message', label: '預覽下次派報', text: '!preview' }
+          }
+        ]
+      }
+    });
+  }
+
+  // 卡片 2：教師文件收件（收件 LIFF）
+  if (inboxUrl && /^https:\/\//.test(inboxUrl)) {
+    bubbles.push({
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#143E30',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '📁 教師文件收件', color: '#FFFFFF', weight: 'bold', size: 'lg' },
+          { type: 'text', text: '多科分流・雲端歸檔・即時收據', color: '#D1FAE5', size: 'xs', margin: 'xs' }
+        ]
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '各科作業與檔案繳交', weight: 'bold', size: 'sm', color: '#172F26' },
+          { type: 'text', text: '支援 Word / Excel / PDF / 圖片', size: 'xs', color: '#135A40' },
+          { type: 'separator', margin: 'sm' },
+          {
+            type: 'text',
+            text: '選擇所屬科別項目並上傳檔案，系統自動存入對應科別雲端資料夾並回傳收據。',
+            size: 'xs',
+            color: '#475569',
+            wrap: true,
+            margin: 'sm'
+          }
+        ]
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#135A40',
+            height: 'sm',
+            action: { type: 'uri', label: '開啟收件上傳', uri: inboxUrl }
+          },
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'message', label: bindBtnLabel, text: bindBtnText }
+          }
+        ]
+      }
+    });
+  }
+
+  // 卡片 3（管理員專屬）：管理員審核控制台
+  if (isAdmin) {
+    bubbles.push({
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#334155',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '⚙️ 管理員控制台', color: '#FFFFFF', weight: 'bold', size: 'lg' },
+          { type: 'text', text: '派報審核・狀態查詢・名冊管理', color: '#CBD5E1', size: 'xs', margin: 'xs' }
+        ]
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '管理員快捷操作', weight: 'bold', size: 'sm', color: '#0F172A' },
+          {
+            type: 'text',
+            text: '可查詢目前累積待派報筆數、試寄預覽版面給自己，或立即正式寄出給目標教師。',
+            size: 'xs',
+            color: '#475569',
+            wrap: true,
+            margin: 'sm'
+          }
+        ]
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'xs',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'message', label: '查詢待派報狀態', text: '!status' }
+          },
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'message', label: '試寄給我預覽', text: '!testmail' }
+          },
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#0F172A',
+            height: 'sm',
+            action: { type: 'message', label: '確認正式寄出', text: '!confirm' }
+          }
+        ]
+      }
+    });
+  }
+
+  if (bubbles.length === 0) return null;
+
+  return {
+    type: 'flex',
+    altText: '校務通報與教師收件選單（請於手機開啟查看）',
+    contents: bubbles.length === 1
+      ? bubbles[0]
+      : { type: 'carousel', contents: bubbles }
+  };
+}
+
 function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
   const isAdmin = isUserAdmin(userId);
+  const cardMenu = buildLiffCardMenuFlex(userId, rawSenderName, boundProfile, isAdmin);
+  if (cardMenu) {
+    replyFlexForUser(replyToken, userId, boundProfile, cardMenu);
+    return;
+  }
+
   const liffUrl = buildLiffPortalUrl(userId, 'post');
   const liffLine = liffUrl ? `\n• 開啟 LIFF 發文預覽工作台：\n  ${liffUrl}\n` : '';
   const inboxUrl = buildInboxLiffUrl();
