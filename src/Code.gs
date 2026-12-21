@@ -41,12 +41,16 @@ function onOpen(e) {
       .addItem('整併舊 Member_Directory 至 Teacher_List', 'runMigrateMemberDirectoryDialog')
       .addSeparator()
       .addSubMenu(ui.createMenu('教師收件管理（各科獨立表）')
-        .addItem('初始化「科別總控表」與各科試算表', 'inboxSetupSheets')
+        .addItem('初始化「科別總控表 / 處室派發 / 全校缺交總覽」', 'inboxSetupSheets')
+        .addItem('派發「處室派發項目」至各科試算表與資料夾', 'inboxDispatchOfficeTasks')
+        .addSeparator()
+        .addItem('立即巡查 Drive 並更新各科與全校缺交總覽', 'inboxUpdateMissingReport')
+        .addItem('依項目編號一鍵彙整全校檔案至處室資料夾', 'inboxCollectFilesForOffice')
+        .addSeparator()
         .addItem('產生各科教師首次綁定碼', 'inboxGenerateBindingCodes')
         .addItem('立即執行各科 AI 待整理歸檔', 'inboxOrganizeAll')
-        .addItem('立即更新各科缺交統計', 'inboxUpdateMissingReport')
         .addItem('立即發送各科召集人收件報告', 'inboxSendDailyReport')
-        .addItem('安裝收件定時排程（早晚報告＋AI整理）', 'inboxInstallTriggers'))
+        .addItem('安裝收件定時排程（早晚巡查報告＋AI整理）', 'inboxInstallTriggers'))
       .addSeparator()
       .addItem('查看 LIFF / Web App 網址設定', 'showLiffSetupDialog')
       .addItem('立即測試寄信給管理員', 'testSendEmailToAdmin')
@@ -500,6 +504,15 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, tea
     return;
   }
 
+  // 2-2. 召集人 / 管理員指令：【巡查缺交】 (!missing [ALL|科別|處室])
+  const missingMatch = text.match(/^(?:!missing|查詢缺交|缺交查詢|巡查缺交)(?:\s+(.+))?$/i);
+  if (missingMatch && typeof inboxHandleMissingCommand_ === 'function') {
+    setUserPostMode(userId, false);
+    const missingReport = inboxHandleMissingCommand_(userId, missingMatch[1] || '', isAdmin);
+    replyForUser(event.replyToken, userId, boundProfile, missingReport);
+    return;
+  }
+
   // 3. 身分綁定 / 信箱查詢與修改流程 (指令觸發時優先執行並退出發文模式)
   if (textLower === '身分綁定' || textLower === '綁定' || textLower === '修改email' || textLower === '修改信箱' || textLower === '!bind') {
     setUserPostMode(userId, false);
@@ -641,8 +654,9 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, tea
     }
   }
 
-  // 8. 非管理員嘗試執行管理員指令
-  if (!isAdmin && (isAdminOnlyCmd || text.startsWith('!') || text.includes('狀態') || text.includes('派報') || text.includes('名冊'))) {
+  // 8. 非管理員嘗試執行管理員指令（放行 !menu / !help 顯示卡片選單）
+  if (!isAdmin && textLower !== '!menu' && textLower !== '!help' &&
+      (isAdminOnlyCmd || text.startsWith('!') || text.includes('狀態') || text.includes('派報') || text.includes('名冊'))) {
     replyForUser(event.replyToken, userId, boundProfile, '抱歉，此管理指令為系統管理員專屬權限。一般同仁開放使用「發布公告」、「預覽信件」與「身分綁定 / 修改Email」功能！');
     return;
   }
@@ -1590,6 +1604,7 @@ function getQuickReplyForUser(userId, boundProfile) {
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: '試寄給我', text: '!testmail' } },
         { type: 'action', action: { type: 'message', label: '確認寄出', text: '!confirm' } },
+        { type: 'action', action: { type: 'message', label: '巡查缺交', text: '!missing' } },
         { type: 'action', action: { type: 'message', label: '查詢狀態', text: '!status' } },
         { type: 'action', action: { type: 'message', label: '人員名冊', text: '!members' } },
         { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
