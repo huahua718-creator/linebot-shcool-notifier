@@ -12,11 +12,16 @@ linebot-school-notifier/
 ├── linebot_school_template.xlsx   # Google 試算表範本（含教師通訊錄、原始日誌、派報紀錄）
 ├── src/
 │   ├── Code.gs                    # Google Apps Script (GAS) 核心程式碼（Webhook、派報、LIFF API、試算表選單）
+│   ├── InboxModule.gs             # 教師收件 LIFF 多科分流模組
+│   ├── CheckInModule.gs           # ★ 會議簽到模組（GPS + QR Code 四合一簽到，共用 Teacher_List）
 │   ├── LiffApp.html               # LINE LIFF 發文與預覽修改介面（GAS Web App 備援版）
-│   └── MemberTagEditor.html       # Google 試算表「教師身分標籤編輯器（直寫 D 欄）」側邊欄介面
+│   ├── MemberTagEditor.html       # Google 試算表「教師身分標籤編輯器（直寫 D 欄）」側邊欄介面
+│   ├── QRCodeDialog.html          # 試算表內建視窗：會議驗證碼 QR Code 預覽與下載
+│   └── ReportDialog.html          # 試算表內建視窗：一鍵產生歷次會議出席統計報表
 ├── docs/
 │   ├── AI_DEPLOYMENT_SPEC.md      # ★ 給他校教師與 AI 助理使用的完整快速部署規格書
-│   ├── liff.html                  # ★ LINE LIFF 正式前端頁面（搭配 GitHub Pages，避開 GAS iframe 問題）
+│   ├── liff.html                  # ★ LINE LIFF 發文工作台（搭配 GitHub Pages，避開 GAS iframe 問題）
+│   ├── checkin.html               # ★ LINE LIFF 會議簽到前端頁面（獨立 LIFF，支援 GPS / QR 掃碼）
 │   ├── message_schema.md          # 訊息欄位規格、連續圖文關聯邏輯與篩選準則
 │   └── system_architecture.md     # 系統架構評估與序列圖
 └── templates/
@@ -76,6 +81,8 @@ linebot-school-notifier/
 | `ADMIN_USER_ID` | 管理員個人的 LINE User ID（以 `U` 開頭之 33 碼） | 選填（建議設定） |
 | `LIFF_ID` | LINE Developers 建立「發文預覽」LIFF App 後取得之 ID（格式如 `1234567890-abcdefgh`） | 選填（建議設定） |
 | `INBOX_LIFF_ID` | LINE Developers 建立「教師收件（`school-inbox`）」LIFF App 後取得之 ID；設定後對話選單將自動顯示「上傳文件」按鈕 | 選填（收件端整合） |
+| `CHECKIN_LIFF_ID` | LINE Developers 建立「會議簽到（`docs/checkin.html`）」LIFF App 後取得之 ID（須開啟 `Scan QR = ON`）；設定後對話選單將自動顯示「會議簽到」按鈕 | 選填（簽到端整合） |
+| `CHECKIN_SPREADSHEET_ID` | 獨立簽到試算表 ID（存放 `會議地點與時間設定`、`簽到紀錄`、`簽到管理員名單`）；未設定時預設存放於主試算表，教師名單皆共用 `Teacher_List` | 選填（簽到資料隔離） |
 
 ---
 
@@ -104,6 +111,16 @@ linebot-school-notifier/
      - **`LINE Login` 分頁 ➡️ `Callback URL`**：填入上述 GitHub Pages 網址。
      - **`LIFF` 分頁 ➡️ Add**：Size 選 `Full`、Endpoint URL 填入上述 GitHub Pages 網址、Scopes 勾選 `profile` 與 `openid`、Bot link feature 選 `On (Aggressive)`。
    - 將產生的 **LIFF ID** 填回步驟 4 的 GAS 指令碼屬性 `LIFF_ID`。
+5. **設定獨立的「會議簽到 LIFF」（`docs/checkin.html`）**：
+   - 在同一個 LINE Login Channel 下**新增另一個 LIFF App**：
+     - **Size** 選 `Full`
+     - **Endpoint URL** 填入 `https://<帳號>.github.io/<Repo名稱>/checkin.html`
+     - **Scopes** 勾選 `profile`、`openid`
+     - **Scan QR** 務必設為 **`ON`**
+   - 將產生的 **LIFF ID** 填回 GAS 指令碼屬性 **`CHECKIN_LIFF_ID`**（並視需要填入 `DEFAULT_LIFF_ID` 與共用 GAS Web App URL 至 `docs/checkin.html`）。
+   - **對話查詢指令（權限獨立）**：
+     - 一般教師：傳送 **`會議簽到`** / **`簽到`** / **`!checkin`** 或直接 **傳送位置 (`location`)** 完成 GPS 簽到。
+     - 簽到管理員（僅檢查 `簽到管理員名單` 與各場次 `會議管理員`）：**`簽到選單`**、**`索取條碼`**、**`簽到概況`**、**`未簽到名單`**、**`簽到報表`**、**`簽到快取`**。
 
 ---
 

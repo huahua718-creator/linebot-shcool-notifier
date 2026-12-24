@@ -14,6 +14,7 @@ const ADMIN_USER_ID = SCRIPT_PROPERTIES.getProperty('ADMIN_USER_ID');     // 管
 const TARGET_GROUP_ID = SCRIPT_PROPERTIES.getProperty('TARGET_GROUP_ID'); // 指定監聽的群組ID (選填)
 const LIFF_ID = SCRIPT_PROPERTIES.getProperty('LIFF_ID');                 // LINE LIFF ID (選填，供LIFF發文預覽介面使用)
 const INBOX_LIFF_ID = SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID');     // 教師收件 LIFF ID (選填，供「上傳文件」按鈕使用)
+const CHECKIN_LIFF_ID = SCRIPT_PROPERTIES.getProperty('CHECKIN_LIFF_ID'); // 會議簽到 LIFF ID (選填，供「會議簽到」按鈕使用)
 
 const SHEET_RAW = 'Raw_Messages';           // 原始接收訊息表
 const SHEET_TEACHERS = 'Teacher_List';      // 教師Email通訊錄
@@ -51,6 +52,11 @@ function onOpen(e) {
         .addItem('立即執行各科 AI 待整理歸檔', 'inboxOrganizeAll')
         .addItem('立即發送各科召集人收件報告', 'inboxSendDailyReport')
         .addItem('安裝收件定時排程（早晚巡查報告＋AI整理）', 'inboxInstallTriggers'))
+      .addSubMenu(ui.createMenu('會議簽到管理（共用 Teacher_List）')
+        .addItem('初始化簽到工作表（會議設定／紀錄／簽到管理員）', 'checkinSetupSheets')
+        .addItem('產生會議驗證碼 QR Code', 'checkinShowQRCodeModal')
+        .addItem('產生會議出席統計報表', 'checkinShowReportModal')
+        .addItem('清除簽到系統快取', 'checkinClearAllCaches'))
       .addSeparator()
       .addItem('查看 LIFF / Web App 網址設定', 'showLiffSetupDialog')
       .addItem('立即測試寄信給管理員', 'testSendEmailToAdmin')
@@ -83,8 +89,16 @@ function ensureAllSheetSchemas() {
   let teacherSheet = ss.getSheetByName(SHEET_TEACHERS);
   if (!teacherSheet) {
     teacherSheet = initTeacherSheet(ss);
-  } else if (teacherSheet.getLastColumn() < 4 || String(teacherSheet.getRange(1, 4).getValue() || '').trim() === '') {
-    teacherSheet.getRange(1, 4).setValue('科別/處室/身分標籤 (Department / Role_Tags)');
+  } else {
+    if (teacherSheet.getLastColumn() < 4 || String(teacherSheet.getRange(1, 4).getValue() || '').trim() === '') {
+      teacherSheet.getRange(1, 4).setValue('科別/處室/身分標籤 (Department / Role_Tags)');
+    }
+    if (teacherSheet.getLastColumn() < 9 || String(teacherSheet.getRange(1, 9).getValue() || '').trim() === '') {
+      teacherSheet.getRange(1, 9).setValue('薪資識別碼 (末3碼)');
+    }
+    if (teacherSheet.getLastColumn() < 10 || String(teacherSheet.getRange(1, 10).getValue() || '').trim() === '') {
+      teacherSheet.getRange(1, 10).setValue('綁定狀態 (bind_status)');
+    }
   }
 
   if (typeof inboxSetupMasterSheet_ === 'function') {
@@ -107,11 +121,15 @@ function showLiffSetupDialog() {
     webAppUrl = '';
   }
   const inboxId = String(INBOX_LIFF_ID || SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID') || '').trim();
+  const checkinId = String(CHECKIN_LIFF_ID || SCRIPT_PROPERTIES.getProperty('CHECKIN_LIFF_ID') || '').trim();
+  const checkinSheetId = String(SCRIPT_PROPERTIES.getProperty('CHECKIN_SPREADSHEET_ID') || '').trim();
   const msg = `【LIFF / Web App 部署參考】\n\n` +
               `1. Web App 網址（可設為 LINE Developers > LIFF > Endpoint URL）：\n${webAppUrl || '(尚未部署為 Web App，請點右上角 部署 > 新增部署)'}\n\n` +
               `2. 目前指令碼屬性 LIFF_ID（發文預覽）：\n${LIFF_ID || '(尚未設定，系統將自動改用 Web App 個人化授權網址)'}\n\n` +
               `3. 目前指令碼屬性 INBOX_LIFF_ID（教師收件）：\n${inboxId || '(尚未設定；設定後選單將自動顯示「上傳文件」按鈕)'}\n\n` +
-              `提示：在 Apps Script 專案中建立名為 "LiffApp" 與 "MemberTagEditor" 的 HTML 檔案後重新部署即可使用！`;
+              `4. 目前指令碼屬性 CHECKIN_LIFF_ID（會議簽到）：\n${checkinId || '(尚未設定；設定後選單將自動顯示「會議簽到」按鈕)'}\n\n` +
+              `5. 選填指令碼屬性 CHECKIN_SPREADSHEET_ID（獨立簽到試算表）：\n${checkinSheetId || '(未設定；預設直接存放於主試算表，教師名單皆共用 Teacher_List)'}\n\n` +
+              `提示：在 Apps Script 專案中確認已建立 LiffApp、MemberTagEditor、QRCodeDialog、ReportDialog 等 HTML 與 CheckInModule.gs 後重新部署；前端簽到頁為 GitHub Pages 的 docs/checkin.html。`;
   SpreadsheetApp.getUi().alert('LIFF 與 Web App 設定資訊', msg, SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
@@ -277,6 +295,10 @@ function doGet(e) {
   const liffStateParams = params['liff.state'] ? parseQueryParamsSafe(params['liff.state']) : {};
   const merged = Object.assign({}, liffStateParams, params);
 
+  if (merged.action === 'downloadReport' && merged.token && typeof checkinHandleGet_ === 'function') {
+    return checkinHandleGet_(e);
+  }
+
   if (merged.page === 'member-editor') {
     ensureAllSheetSchemas();
     return HtmlService.createTemplateFromFile('MemberTagEditor')
@@ -325,6 +347,9 @@ function doPost(e) {
     }
     if (json && (json.action === 'init' || json.action === 'upload') && typeof handleInboxPost_ === 'function') {
       return handleInboxPost_(e, json);
+    }
+    if (json && json.action && typeof checkinIsApiAction_ === 'function' && checkinIsApiAction_(json.action)) {
+      return checkinHandlePost_(e, json);
     }
     const events = json.events;
     if (!events || events.length === 0) {
@@ -462,8 +487,12 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, tea
   const inPostMode = isUserInPostMode(userId);
   const timestamp = new Date(event.timestamp);
 
-  // 非文字訊息：僅在「發文模式」下允許直接上傳圖片或附件納入派報，避免一般私訊誤傳
+  // 非文字訊息：位置訊息優先轉交簽到模組；其餘僅在「發文模式」下允許直接上傳圖片或附件納入派報，避免一般私訊誤傳
   if (message.type !== 'text') {
+    if (message.type === 'location' && typeof checkinHandleLocationMessage_ === 'function') {
+      checkinHandleLocationMessage_(event, userId, message);
+      return;
+    }
     if (inPostMode && (message.type === 'image' || message.type === 'file')) {
       setUserPostMode(userId, false);
       const replyMsg = handleDirectPostSubmission(event, userId, rawSenderName, message, timestamp, null, rawSheet, teacherSheet, boundProfile, isAdmin);
@@ -510,6 +539,12 @@ function handleOneOnOneChat(event, userId, rawSenderName, message, rawSheet, tea
     setUserPostMode(userId, false);
     const missingReport = inboxHandleMissingCommand_(userId, missingMatch[1] || '', isAdmin);
     replyForUser(event.replyToken, userId, boundProfile, missingReport);
+    return;
+  }
+
+  // 2-3. 會議簽到模組查詢與簽到管理員專屬指令（獨立於公告與收件）
+  if (typeof checkinHandleChatQuery_ === 'function' && checkinHandleChatQuery_(event, userId, text)) {
+    setUserPostMode(userId, false);
     return;
   }
 
@@ -1594,12 +1629,17 @@ function getQuickReplyForUser(userId, boundProfile) {
   const inboxBtn = inboxUrl
     ? [{ type: 'action', action: { type: 'uri', label: '上傳文件', uri: inboxUrl } }]
     : [];
+  const checkinUrl = buildCheckInLiffUrl();
+  const checkinBtn = checkinUrl
+    ? [{ type: 'action', action: { type: 'uri', label: '會議簽到', uri: checkinUrl } }]
+    : [];
 
   if (isAdmin) {
     return {
       items: [
         ...liffBtn,
         ...inboxBtn,
+        ...checkinBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: '試寄給我', text: '!testmail' } },
@@ -1616,6 +1656,7 @@ function getQuickReplyForUser(userId, boundProfile) {
       items: [
         ...liffBtn,
         ...inboxBtn,
+        ...checkinBtn,
         { type: 'action', action: { type: 'message', label: '發布公告', text: '!post' } },
         { type: 'action', action: { type: 'message', label: '預覽信件', text: '!preview' } },
         { type: 'action', action: { type: 'message', label: bindLabel, text: bindText } },
@@ -1680,6 +1721,7 @@ function replyFlexForUser(replyToken, userId, boundProfile, flexMessage) {
 function buildLiffCardMenuFlex(userId, rawSenderName, boundProfile, isAdmin) {
   const liffUrl = buildLiffPortalUrl(userId, 'post');
   const inboxUrl = buildInboxLiffUrl();
+  const checkinUrl = buildCheckInLiffUrl();
   const displayName = boundProfile ? `${boundProfile.name} 老師` : `${rawSenderName || '同仁'} 老師`;
   const bindBtnLabel = boundProfile ? '修改通知信箱' : '立即身分綁定';
   const bindBtnText = boundProfile ? '修改Email' : '身分綁定';
@@ -1805,7 +1847,65 @@ function buildLiffCardMenuFlex(userId, rawSenderName, boundProfile, isAdmin) {
     });
   }
 
-  // 卡片 3（管理員專屬）：管理員審核控制台
+  // 卡片 3：會議簽到系統（簽到 LIFF）
+  if (checkinUrl && /^https:\/\//.test(checkinUrl)) {
+    bubbles.push({
+      type: 'bubble',
+      size: 'kilo',
+      header: {
+        type: 'box',
+        layout: 'vertical',
+        backgroundColor: '#0F766E',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '📍 會議簽到系統', color: '#FFFFFF', weight: 'bold', size: 'lg' },
+          { type: 'text', text: 'GPS 自動簽到・QR 掃碼・獨立報表', color: '#CCFBF1', size: 'xs', margin: 'xs' }
+        ]
+      },
+      body: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '16px',
+        contents: [
+          { type: 'text', text: '四合一智慧會議簽到', weight: 'bold', size: 'sm', color: '#134E4A' },
+          { type: 'text', text: '共用 Teacher_List，簽到權限獨立管理', size: 'xs', color: '#0F766E', wrap: true },
+          { type: 'separator', margin: 'sm' },
+          {
+            type: 'text',
+            text: '支援 GPS 自動定位、QR Code 掃描、雙備援與雙重驗證；簽到管理員可查詢概況、未到名單與報表。',
+            size: 'xs',
+            color: '#475569',
+            wrap: true,
+            margin: 'sm'
+          }
+        ]
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        spacing: 'sm',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            style: 'primary',
+            color: '#0D9488',
+            height: 'sm',
+            action: { type: 'uri', label: '開啟簽到頁面', uri: checkinUrl }
+          },
+          {
+            type: 'button',
+            style: 'secondary',
+            height: 'sm',
+            action: { type: 'message', label: '簽到指令 / 查詢', text: '會議簽到' }
+          }
+        ]
+      }
+    });
+  }
+
+  // 卡片 4（管理員專屬）：管理員審核控制台
   if (isAdmin) {
     bubbles.push({
       type: 'bubble',
@@ -1871,7 +1971,7 @@ function buildLiffCardMenuFlex(userId, rawSenderName, boundProfile, isAdmin) {
 
   return {
     type: 'flex',
-    altText: '校務通報與教師收件選單（請於手機開啟查看）',
+    altText: '校務通報・教師收件・會議簽到選單（請於手機開啟查看）',
     contents: bubbles.length === 1
       ? bubbles[0]
       : { type: 'carousel', contents: bubbles }
@@ -1890,12 +1990,15 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
   const liffLine = liffUrl ? `\n• 開啟 LIFF 發文預覽工作台：\n  ${liffUrl}\n` : '';
   const inboxUrl = buildInboxLiffUrl();
   const inboxLine = inboxUrl ? `\n• 上傳文件（多科收件 LIFF）：\n  ${inboxUrl}\n` : '';
+  const checkinUrl = buildCheckInLiffUrl();
+  const checkinLine = checkinUrl ? `\n• 會議簽到（GPS / QR LIFF）：\n  ${checkinUrl}\n` : '';
 
   if (isAdmin) {
     const adminMenuText = `【召集人通報秘書・管理員審核控制台】\n` +
                           `您好 管理員！您可以透過 LIFF 工作台或指令操作：\n` +
-                          `${liffLine}${inboxLine}\n` +
+                          `${liffLine}${inboxLine}${checkinLine}\n` +
                           `${inboxUrl ? '• 上傳文件 (!upload)：開啟收件 LIFF 上傳各科文件\n' : ''}` +
+                          `${checkinUrl ? '• 會議簽到：開啟 GPS/QR 簽到或進入簽到管理查詢\n' : ''}` +
                           `• 發布公告 (!post)：透過對話框投稿文章進入下次派報\n` +
                           `• 預覽信件 (!preview)：查看即將發出之公告清單並選擇項目\n` +
                           `• 試寄給我 (!testmail)：將挑選好的內容先寄給您看版面\n` +
@@ -1914,10 +2017,11 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
                         `您目前已完成身分綁定：\n` +
                         `• 通知信箱：${boundProfile.email}\n` +
                         `• 所屬處室：${boundProfile.department}\n` +
-                        `${liffLine}${inboxLine}\n` +
+                        `${liffLine}${inboxLine}${checkinLine}\n` +
                         `【開放使用功能】：\n` +
                         `• 開啟LIFF發文：網頁介面發文、指定接收對象、預覽與修改\n` +
                         `${inboxUrl ? '• 上傳文件 (!upload)：開啟收件 LIFF 上傳各科文件\n' : ''}` +
+                        `${checkinUrl ? '• 會議簽到：開啟 GPS/QR 簽到或傳送位置簽到\n' : ''}` +
                         `• 發布公告 (!post)：在對話框快速投稿文章/網址\n` +
                         `• 預覽信件 (!preview)：即時預覽下一班報表預計發送內容\n` +
                         `• 修改Email：更換您的公務通知接收信箱\n` +
@@ -1926,9 +2030,10 @@ function sendAppropriateMenu(replyToken, userId, rawSenderName, boundProfile) {
       teacherMenuText = `【校務通報秘書・同仁專區】\n` +
                         `您好 ${rawSenderName} 老師！\n\n` +
                         `本機器人整理「召集人群組」及「同仁投稿」之公務通知，於每日 12:00 / 16:00 精準派送至目標同仁信箱。\n` +
-                        `${liffLine}${inboxLine}\n` +
+                        `${liffLine}${inboxLine}${checkinLine}\n` +
                         `• 點擊【開啟LIFF發文】可使用視覺化發文與指定對象功能\n` +
                         `${inboxUrl ? '• 點擊【上傳文件】可開啟收件 LIFF 上傳各科文件\n' : ''}` +
+                        `${checkinUrl ? '• 點擊【會議簽到】可開啟 GPS/QR 簽到頁面\n' : ''}` +
                         `• 點擊【發布公告】或【預覽信件】可快速操作\n` +
                         `• 點擊【身分綁定】可綁定您的教師姓名與通知信箱！`;
     }
@@ -2287,7 +2392,9 @@ function initTeacherSheet(ss) {
     '備註說明 (Notes)',
     'LINE UID (user_id)',
     'LINE 暱稱 (display_name)',
-    '綁定時間 (bound_at)'
+    '綁定時間 (bound_at)',
+    '薪資識別碼 (末3碼)',
+    '綁定狀態 (bind_status)'
   ]);
   return sheet;
 }
@@ -2585,6 +2692,20 @@ function buildInboxLiffUrl() {
   const id = String(INBOX_LIFF_ID || SCRIPT_PROPERTIES.getProperty('INBOX_LIFF_ID') || '').trim();
   if (!id) return '';
   return `https://liff.line.me/${id}`;
+}
+
+function buildCheckInLiffUrl() {
+  const id = String(CHECKIN_LIFF_ID || SCRIPT_PROPERTIES.getProperty('CHECKIN_LIFF_ID') || '').trim();
+  if (!id) return '';
+  let webUrl = '';
+  try {
+    webUrl = ScriptApp.getService().getUrl() || '';
+  } catch (e) {
+    webUrl = '';
+  }
+  const params = [`liffId=${encodeURIComponent(id)}`];
+  if (webUrl) params.push(`gasUrl=${encodeURIComponent(webUrl)}`);
+  return `https://liff.line.me/${id}?${params.join('&')}`;
 }
 
 // --- [LIFF 前端 RPC 介面] ---

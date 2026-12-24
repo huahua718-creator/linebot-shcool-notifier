@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>學校會議簽到系統</title>
+  <!-- 載入 LINE LIFF SDK -->
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft JhengHei", sans-serif; background: #f4f6f9; margin: 0; padding: 20px; color: #333; }
+    .card { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); max-width: 480px; margin: 0 auto 14px; }
+    h2 { margin-top: 0; color: #1DB446; text-align: center; }
+    label { font-weight: bold; margin-top: 10px; display: block; }
+    input[type="text"], input[type="email"], input[type="url"], select { width: 100%; padding: 12px; margin: 8px 0 15px; border-radius: 6px; border: 1px solid #ccc; box-sizing: border-box; font-size: 16px; }
+    button { width: 100%; background: #1DB446; color: white; border: none; padding: 14px; border-radius: 6px; font-size: 16px; font-weight: bold; cursor: pointer; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    .scan-btn { background: #007bff; font-size: 18px; margin-top: 15px; }
+    .manual-toggle-btn { background: #17a2b8; font-size: 15px; margin-top: 10px; }
+    .admin-btn { background: #6c757d; margin-top: 10px; }
+    .remind-btn { background: #ff9800; margin-top: 15px; }
+    .user-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; }
+    .badge { padding: 4px 8px; border-radius: 4px; font-size: 12px; color: white; margin-left: 5px; }
+    .badge-success { background: #28a745; }
+    .badge-danger { background: #dc3545; }
+    #loading { text-align: center; font-size: 18px; color: #666; margin-top: 50px; }
+  </style>
+</head>
+<body>
+
+<div id="loading">⏳ 系統連線驗證中，請稍後...</div>
+
+<!-- 首次連線設定卡片（未填 DEFAULT_LIFF_ID / DEFAULT_GAS_URL 時顯示） -->
+<div id="setupCard" class="card" style="display:none; border:2px solid #0ea5e9;">
+  <h2 style="color:#0369a1;">⚙️ 簽到系統首次連線設定</h2>
+  <p style="font-size:13px; color:#475569; line-height:1.5;">
+    請輸入貴校共用的 Google Apps Script Web App 網址與會議簽到專屬 LIFF ID（設定後會自動記憶於本機瀏覽器，亦可直接填入程式碼中的 <code>DEFAULT_GAS_URL</code> / <code>DEFAULT_LIFF_ID</code>）。
+  </p>
+  <label>GAS Web App 網址：</label>
+  <input type="url" id="setupGasUrl" placeholder="https://script.google.com/macros/s/.../exec">
+  <label>簽到 LIFF ID（CHECKIN_LIFF_ID）：</label>
+  <input type="text" id="setupLiffId" placeholder="例：1234567890-abcdefgh">
+  <button style="background:#0284c7;" onclick="saveCheckInConfig()">儲存並啟動簽到系統</button>
+</div>
+
+<!-- 未綁定畫面（與主試算表 Teacher_List 共用） -->
+<div id="bindView" class="card" style="display:none;">
+  <h2>首次身分綁定</h2>
+  <p style="font-size: 14px; color: #666; line-height: 1.5;">
+    本簽到系統共用全校 <b>Teacher_List</b> 名冊。請輸入您的真實姓名與 <b>薪資編號末3碼</b>（或 <b>公務 Email 信箱</b>）完成綁定（若已於校務通報綁定過，將自動免綁定登入）。
+  </p>
+  <label>教師姓名：</label>
+  <input type="text" id="bindName" placeholder="例：張大明">
+  <label>薪資編號末3碼（或公務 Email 信箱）：</label>
+  <input type="text" id="bindVerifyCode" placeholder="例：123 或 teacher@school.edu.tw">
+  <button onclick="submitBinding()">確認綁定</button>
+  <div id="contactInfo" style="margin-top: 15px; font-size: 13px; color: #777; display:none;">
+    查無身分？請聯絡簽到管理員：<span id="adminName"></span> (<a id="adminPhone" href=""></a>)
+  </div>
+</div>
+
+<!-- 已綁定 / 簽到畫面 -->
+<div id="checkInView" class="card" style="display:none;">
+  <div id="syncStatusTip" style="display:none; text-align:center; font-size:12px; padding:6px 10px; border-radius:6px; margin-bottom:12px; transition:all 0.3s ease;"></div>
+  <div style="display:flex; justify-content:center; align-items:center; gap:6px;">
+    <h2 id="welcomeText" style="margin:0;">您好！</h2>
+    <button type="button" onclick="manualRefresh()" style="background:none; border:none; padding:4px 6px; font-size:18px; cursor:pointer; width:auto; color:#666;" title="手動同步最新狀態">🔄</button>
+  </div>
+  <button id="sysAdminBtn" style="display:none; background:#8e44ad; color:white; margin-top:10px;" onclick="showSysAdminMeetingView()">⚙️ 會議地點與時間設定 (簽到最高管理員)</button>
+
+  <!-- GPS 自動簽到狀態提示列 -->
+  <div id="gpsStatusTip" style="display:none; text-align:center; font-size:13px; padding:8px 10px; border-radius:8px; margin-top:10px; margin-bottom:12px;"></div>
+
+  <!-- 多會議動態列表容器 -->
+  <div id="meetingBox" style="margin-top:10px; margin-bottom: 15px;">
+    <div style="text-align:center; color:#777; padding:15px;">載入會議中...</div>
+  </div>
+
+  <button id="gpsRetryBtn" style="display:none; background:#20c997; margin-bottom:10px;" onclick="triggerManualGpsCheckIn()">📍 立即使用 GPS 自動簽到</button>
+  <button id="scanBtn" class="scan-btn" onclick="triggerQrScanner()">📷 掃描現場 QR Code 簽到</button>
+  <button id="manualToggleBtn" class="manual-toggle-btn" onclick="toggleManualInputBox()">⌨️ 輸入驗證碼簽到 (備援)</button>
+
+  <!-- 備援：輸入文字驗證碼區塊 -->
+  <div id="manualInputBox" style="display:none; margin-top:12px; padding:15px; background:#f8f9fa; border:1px solid #ced4da; border-radius:8px;">
+    <label style="margin-top:0; color:#495057;">請輸入現場會議驗證碼：</label>
+    <input type="text" id="manualPasscode" placeholder="請輸入驗證碼 (英數皆可)" style="margin-bottom:10px;">
+    <button style="background:#17a2b8;" onclick="submitManualCode()">確認送出簽到</button>
+  </div>
+
+  <button id="adminBtn" class="admin-btn" style="display:none;" onclick="showAdminView()">開啟簽到管理員看板</button>
+</div>
+
+<!-- 簽到最高管理員：會議地點與時間設定視窗 -->
+<div id="sysAdminMeetingView" class="card" style="display:none;">
+  <h2 style="color:#8e44ad;">⚙️ 會議地點與時間設定</h2>
+  <button style="background:#27ae60; margin-bottom:15px;" onclick="openMeetingEditModal()">➕ 新增會議設定</button>
+
+  <div id="sysMeetingList">載入會議資料中...</div>
+
+  <button style="background:#666; margin-top:15px;" onclick="closeSysAdminView()">返回簽到主頁</button>
+</div>
+
+<!-- 新增/編輯會議 Modal 彈窗 -->
+<div id="meetingEditModal" class="card" style="display:none; border:2px solid #8e44ad; margin-top:15px;">
+  <h3 id="modalTitle" style="margin-top:0; color:#8e44ad;">新增會議</h3>
+  <input type="hidden" id="editRowIndex">
+
+  <label>會議名稱：</label>
+  <input type="text" id="mName" placeholder="例如：教務處處務會議">
+
+  <label>簽到日期/星期：</label>
+  <input type="text" id="mDateRule" placeholder="例如：2026/10/16 或 週五">
+
+  <label>開始時間 (HH:mm)：</label>
+  <input type="text" id="mStartTime" placeholder="例如：08:00">
+
+  <label>結束時間 (HH:mm)：</label>
+  <input type="text" id="mEndTime" placeholder="例如：12:00">
+
+  <label>現場驗證碼：</label>
+  <input type="text" id="mPasscode" placeholder="例如：9527">
+
+  <label>啟用狀態：</label>
+  <select id="mStatus">
+    <option value="啟用">啟用</option>
+    <option value="停用">停用</option>
+  </select>
+
+  <label>應到對象（對應 Teacher_List D 欄標籤或姓名）：</label>
+  <input type="text" id="mTarget" placeholder="例如：全體 或 教務處 (預設全體)">
+
+  <label>會議管理員 (姓名用逗號隔開)：</label>
+  <input type="text" id="mAdmins" placeholder="例如：李孟真, 王小明">
+
+  <label>簽到模式：</label>
+  <select id="mCheckInMode" onchange="toggleGpsFieldsVisibility()">
+    <option value="純QR">📷 純 QR Code / 驗證碼</option>
+    <option value="GPS自動">🛰️ 純 GPS 自動簽到 (僅限 GPS 定位)</option>
+    <option value="GPS+QR備援">🔄 GPS自動 + QR備援 (兩者完成一個即可)</option>
+    <option value="QR+GPS雙重">🔒 QR Code + GPS 雙重驗證 (兩者皆須通過)</option>
+  </select>
+
+  <div id="gpsConfigSection" style="display:none; background:#f8f4ff; border:1px solid #d6bcfa; padding:12px; border-radius:8px; margin-bottom:12px;">
+    <button type="button" style="background:#6f42c1; margin-bottom:10px; font-size:14px; padding:10px;" onclick="grabCurrentLocationForMeeting()">📍 一鍵抓取目前位置座標</button>
+    <label style="margin-top:4px;">會場緯度 (Latitude)：</label>
+    <input type="text" id="mLat" placeholder="例如：25.033964" style="margin-bottom:8px;">
+    <label style="margin-top:4px;">會場經度 (Longitude)：</label>
+    <input type="text" id="mLng" placeholder="例如：121.564468" style="margin-bottom:8px;">
+    <label style="margin-top:4px;">允許簽到半徑 (公尺)：</label>
+    <input type="text" id="mRadius" placeholder="建議室內 80~150，預設 100" style="margin-bottom:4px;">
+  </div>
+
+  <button style="background:#8e44ad; margin-top:10px;" onclick="submitMeetingForm()">儲存設定</button>
+  <button style="background:#95a5a6; margin-top:8px;" onclick="closeMeetingModal()">取消</button>
+</div>
+
+<!-- 簽到管理員視窗 -->
+<div id="adminView" class="card" style="display:none;">
+  <h2 style="color:#007bff;">簽到管理員看板</h2>
+  <label>選擇查看會議：</label>
+  <select id="adminMeetingSelect" onchange="switchAdminMeeting()"></select>
+  <div id="adminStats" style="font-size:15px; font-weight:bold; margin-bottom:15px;"></div>
+
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+    <h3 style="margin:0;">未簽到人員名單</h3>
+    <button type="button" onclick="toggleRemindSelectAll()" style="background:#e2e8f0; color:#333; border:none; padding:5px 10px; font-size:12px; border-radius:4px; cursor:pointer; width:auto;">全選/全不選提醒</button>
+  </div>
+
+  <div id="uncheckedList"></div>
+
+  <button class="remind-btn" onclick="sendRemindersToSelected()">一鍵 LINE 發送提醒 (僅勾選者)</button>
+  <button style="background:#666; margin-top:10px;" onclick="closeAdminView()">返回簽到頁面</button>
+</div>
+
+<script>
+  // ⚙️ 系統設定（正式上線建議填入您的 CHECKIN_LIFF_ID 與共用 GAS Web App URL；亦支援 URL 參數 ?liffId=...&gasUrl=... 或本機設定卡片）
+  const DEFAULT_LIFF_ID = "";
+  const DEFAULT_GAS_URL = "";
+
+  const STORAGE_LIFF_KEY = "CHECKIN_LIFF_ID";
+  const STORAGE_GAS_KEY = "CHECKIN_GAS_URL";
+  const CACHE_USER_KEY = "qrcode_checkin_user_profile";
+
+  function getAllUrlParams() {
+    const search = new URLSearchParams(window.location.search);
+    const out = {};
+    search.forEach((v, k) => { out[k] = v; });
+    if (out['liff.state']) {
+      const inner = new URLSearchParams(out['liff.state'].replace(/^[^?]*\?/, ''));
+      inner.forEach((v, k) => { if (!out[k]) out[k] = v; });
+    }
+    return out;
+  }
+
+  const urlParams = getAllUrlParams();
+  let RESOLVED_LIFF_ID = urlParams.liffId || DEFAULT_LIFF_ID || localStorage.getItem(STORAGE_LIFF_KEY) || '';
+  let RESOLVED_GAS_URL = urlParams.gasUrl || DEFAULT_GAS_URL || localStorage.getItem(STORAGE_GAS_KEY) || '';
+
+  if (urlParams.liffId) localStorage.setItem(STORAGE_LIFF_KEY, urlParams.liffId);
+  if (urlParams.gasUrl) localStorage.setItem(STORAGE_GAS_KEY, urlParams.gasUrl);
+
+  function saveCheckInConfig() {
+    const gasVal = document.getElementById('setupGasUrl').value.trim();
+    const liffVal = document.getElementById('setupLiffId').value.trim();
+    if (!gasVal.startsWith('https://script.google.com/')) {
+      return alert('請輸入正確的 Google Apps Script Web App 網址（https://script.google.com/...）！');
+    }
+    if (!liffVal) {
+      return alert('請輸入簽到系統專屬的 LIFF ID（CHECKIN_LIFF_ID）！');
+    }
+    localStorage.setItem(STORAGE_GAS_KEY, gasVal);
+    localStorage.setItem(STORAGE_LIFF_KEY, liffVal);
+    RESOLVED_GAS_URL = gasVal;
+    RESOLVED_LIFF_ID = liffVal;
+    document.getElementById('setupCard').style.display = 'none';
+    document.getElementById('loading').style.display = 'block';
+    startCheckInApp();
+  }
+
+  function getLocalUserCache() {
+    try {
+      const data = localStorage.getItem(CACHE_USER_KEY);
+      return data ? JSON.parse(data) : null;
+    } catch (e) {
+      console.warn("讀取 LocalStorage 快取失敗：", e);
+      return null;
+    }
+  }
+
+  function saveLocalUserCache(data) {
+    try {
+      localStorage.setItem(CACHE_USER_KEY, JSON.stringify(data));
+    } catch (e) {
+      console.warn("寫入 LocalStorage 快取失敗：", e);
+    }
+  }
+
+  function clearLocalUserCache() {
+    try {
+      localStorage.removeItem(CACHE_USER_KEY);
+    } catch (e) {
+      console.warn("清除 LocalStorage 快取失敗：", e);
+    }
+  }
+
+  let myLineUserId = "";
+  let myLineDisplayName = "";
+  let isRemindAllSelected = true;
+  let currentActiveMeetings = [];
+  let gpsAutoAttempted = false;
+
+  function getCurrentPositionPromise() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        return reject(new Error("您的裝置或瀏覽器不支援 GPS 定位功能。"));
+      }
+      navigator.geolocation.getCurrentPosition(
+        pos => resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy
+        }),
+        err => {
+          if (err.code === 1) reject(new Error("未允許位置權限，請開啟手機/LINE 的定位授權。"));
+          else if (err.code === 2) reject(new Error("目前無法偵測到 GPS 訊號，請移動至窗邊或改用 QR Code 簽到。"));
+          else if (err.code === 3) reject(new Error("GPS 定位逾時，請點擊重試或改用 QR Code 簽到。"));
+          else reject(new Error("GPS 定位發生異常。"));
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+      );
+    });
+  }
+
+  function setGpsStatusTip(type, msg) {
+    const el = document.getElementById('gpsStatusTip');
+    if (!el) return;
+    if (!msg) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'block';
+    const styles = {
+      info: { bg: '#e8f4fd', color: '#0c5460', border: '1px solid #b8daff' },
+      success: { bg: '#d4edda', color: '#155724', border: '1px solid #c3e6cb' },
+      warn: { bg: '#fff3cd', color: '#856404', border: '1px solid #ffeeba' }
+    };
+    const s = styles[type] || styles.info;
+    el.style.background = s.bg;
+    el.style.color = s.color;
+    el.style.border = s.border;
+    el.innerHTML = msg;
+  }
+
+  function triggerManualGpsCheckIn() {
+    if (!myLineUserId) return alert("系統連線驗證中，請稍候 1 秒再試！");
+    attemptGpsAutoCheckIn(true);
+  }
+
+  function attemptGpsAutoCheckIn(isManual = false) {
+    setGpsStatusTip('info', '🛰️ 正在偵測您的 GPS 位置以進行自動簽到...');
+    getCurrentPositionPromise()
+      .then(coords => {
+        return callGasApi("processGpsAutoCheckIn", {
+          myLineUserId: myLineUserId,
+          lat: coords.lat,
+          lng: coords.lng,
+          accuracy: coords.accuracy
+        });
+      })
+      .then(res => {
+        if (res.success) {
+          setGpsStatusTip('success', res.message);
+          if (isManual) alert(res.message);
+          initSystemData();
+        } else {
+          setGpsStatusTip('warn', `⚠️ ${res.message}`);
+          if (isManual) alert(res.message);
+        }
+      })
+      .catch(err => {
+        setGpsStatusTip('warn', `⚠️ ${err.message}`);
+        if (isManual) alert(err.message);
+      });
+  }
+
+  const initialCachedUser = getLocalUserCache();
+  if (RESOLVED_GAS_URL && RESOLVED_LIFF_ID && initialCachedUser && initialCachedUser.isBound) {
+    if (initialCachedUser.lineUserId) {
+      myLineUserId = initialCachedUser.lineUserId;
+    }
+    applyUserDataToUI(initialCachedUser, true);
+  }
+
+  function startCheckInApp() {
+    if (!RESOLVED_GAS_URL || !RESOLVED_LIFF_ID) {
+      document.getElementById('loading').style.display = 'none';
+      document.getElementById('setupGasUrl').value = RESOLVED_GAS_URL;
+      document.getElementById('setupLiffId').value = RESOLVED_LIFF_ID;
+      document.getElementById('setupCard').style.display = 'block';
+      return;
+    }
+
+    liff.init({ liffId: RESOLVED_LIFF_ID })
+      .then(() => {
+        if (!liff.isLoggedIn()) {
+          liff.login();
+        } else {
+          liff.getProfile().then(profile => {
+            const currentUserId = profile.userId;
+            myLineDisplayName = profile.displayName || "";
+
+            if (myLineUserId && myLineUserId !== currentUserId) {
+              clearLocalUserCache();
+              document.getElementById('loading').style.display = 'block';
+              document.getElementById('checkInView').style.display = 'none';
+              document.getElementById('bindView').style.display = 'none';
+            }
+
+            myLineUserId = currentUserId;
+            initSystemData();
+          });
+        }
+      })
+      .catch(err => {
+        console.error("LIFF 初始化異常：", err);
+        if (!initialCachedUser) {
+          document.getElementById('loading').innerText = "LIFF 初始化失敗，請確認網路或 CHECKIN_LIFF_ID 設定是否正確。";
+        } else {
+          const tipEl = document.getElementById('syncStatusTip');
+          if (tipEl) {
+            tipEl.style.display = 'block';
+            tipEl.style.color = '#721c24';
+            tipEl.style.background = '#f8d7da';
+            tipEl.style.border = '1px solid #f5c6cb';
+            tipEl.innerHTML = '⚠️ 網路連線逾時，目前顯示離線快取資料';
+          }
+        }
+      });
+  }
+
+  window.onload = startCheckInApp;
+
+  function callGasApi(action, extraData = {}) {
+    if (!RESOLVED_GAS_URL) {
+      return Promise.reject(new Error('尚未設定 GAS Web App 網址'));
+    }
+    const payload = Object.assign({ action: action }, extraData);
+    return fetch(RESOLVED_GAS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(payload)
+    }).then(res => res.json());
+  }
+
+  function getTodayDatePrefix() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}/${m}/${d}`;
+  }
+
+  function renderMeetings(meetings, isFromCache = false) {
+    const meetingBox = document.getElementById('meetingBox');
+    const scanBtn = document.getElementById('scanBtn');
+    const manualToggleBtn = document.getElementById('manualToggleBtn');
+
+    if (!meetings || meetings.length === 0) {
+      if (isFromCache) {
+        meetingBox.innerHTML = `
+          <div style="background:#f8f9fa; border:1px solid #ddd; padding:15px; border-radius:8px; text-align:center; color:#666;">
+            ⏳ 正在同步確認開會場次...
+          </div>`;
+      } else {
+        meetingBox.innerHTML = `
+          <div style="background:#f8f9fa; border:1px solid #ddd; padding:15px; border-radius:8px; text-align:center; color:#666;">
+            ☕ 目前無開放簽到的會議
+          </div>`;
+        scanBtn.disabled = true;
+        manualToggleBtn.disabled = true;
+      }
+      return;
+    }
+
+    const todayPrefix = getTodayDatePrefix();
+    const gpsRetryBtn = document.getElementById('gpsRetryBtn');
+    const hasPendingGpsAuto = !isFromCache && meetings.some(m => !m.isSigned && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.hasGps);
+    if (gpsRetryBtn) {
+      gpsRetryBtn.style.display = hasPendingGpsAuto ? 'block' : 'none';
+    }
+
+    const hasPendingQrCapable = isFromCache || meetings.some(m => !m.isSigned && m.checkInMode !== "GPS自動");
+    scanBtn.disabled = !hasPendingQrCapable;
+    manualToggleBtn.disabled = !hasPendingQrCapable;
+    let html = '';
+
+    meetings.forEach(m => {
+      const mode = m.checkInMode || "純QR";
+      const scheduleText = (m.dateRule || m.startTime)
+        ? `📅 會議時段：${m.dateRule || '-'} ${m.startTime || ''}${m.endTime ? '-' + m.endTime : ''}（對象：${m.target || '全體'}）`
+        : `👥 應到對象：${m.target || '全體'}`;
+
+      const isSignedToday = m.isSigned && (!isFromCache || (m.signedTime && m.signedTime.startsWith(todayPrefix)));
+
+      if (isSignedToday) {
+        const signedTimeDisplay = m.signedTime ? m.signedTime : `${todayPrefix} 已簽到`;
+        const signedMethodDisplay = m.signedMethod ? m.signedMethod : '已完成簽到';
+        const distDisplay = (m.signedDist && m.signedDist !== '-') ? `（${m.signedDist}）` : '';
+
+        html += `
+          <div style="background:#e6f4ea; border:1px solid #137333; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
+            <div style="color:#137333; font-weight:bold; font-size:16px;">🟢 【${m.name}】簽到成功</div>
+            <div style="color:#202124; font-size:13px; margin-top:6px; line-height:1.55;">
+              ${scheduleText}<br>
+              🕒 簽到時間：<b>${signedTimeDisplay}</b><br>
+              📌 簽到方式：${signedMethodDisplay}${distDisplay}
+            </div>
+          </div>`;
+      } else if (isFromCache && m.isSigned) {
+        html += `
+          <div style="background:#f8f9fa; border:1px solid #ced4da; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
+            <div style="color:#495057; font-weight:bold; font-size:16px;">⏳ 【${m.name}】正在確認今日簽到狀態...</div>
+            <div style="color:#6c757d; font-size:13px; margin-top:4px;">${scheduleText}</div>
+          </div>`;
+      } else {
+        let badgeText = "📍 開放簽到中";
+        let guideText = "👉 請點擊下方按鈕，掃描現場條碼或輸入驗證碼完成簽到。";
+        if (mode === "GPS自動") {
+          badgeText = "🛰️ 純 GPS 自動簽到中";
+          guideText = `👉 系統將自動定位簽到（半徑 ${m.radius || 100}m 內），若未自動完成可點擊上方 GPS 按鈕重試。`;
+        } else if (mode === "GPS+QR備援") {
+          badgeText = "🔄 GPS自動 + QR備援中";
+          guideText = `👉 半徑 ${m.radius || 100}m 內將自動 GPS 簽到；若定位受阻亦可掃描 QR Code 或輸入驗證碼（二擇一即可）。`;
+        } else if (mode === "QR+GPS雙重") {
+          badgeText = "🔒 開放簽到中（QR + GPS 雙重驗證）";
+          guideText = `👉 須位於會場 ${m.radius || 100}m 內，並掃描現場 QR Code 或輸入驗證碼。`;
+        }
+        html += `
+          <div style="background:#fef7e0; border:1px solid #b06000; padding:12px 15px; border-radius:8px; margin-bottom:10px; text-align:left;">
+            <div style="color:#b06000; font-weight:bold; font-size:16px;">【${m.name}】${badgeText}</div>
+            <div style="color:#495057; font-size:13px; margin-top:5px;">${scheduleText}</div>
+            <div style="color:#5f6368; font-size:13px; margin-top:4px;">${guideText}</div>
+          </div>`;
+      }
+    });
+
+    meetingBox.innerHTML = html;
+  }
+
+  function applyUserDataToUI(res, isFromCache = false) {
+    document.getElementById('loading').style.display = 'none';
+
+    if (!res.isBound) {
+      document.getElementById('bindView').style.display = 'block';
+      document.getElementById('checkInView').style.display = 'none';
+      if (res.adminContact) {
+        document.getElementById('contactInfo').style.display = 'block';
+        document.getElementById('adminName').innerText = res.adminContact;
+        document.getElementById('adminPhone').innerText = res.adminPhone;
+        document.getElementById('adminPhone').href = "tel:" + res.adminPhone;
+      }
+      return;
+    }
+
+    document.getElementById('bindView').style.display = 'none';
+    document.getElementById('checkInView').style.display = 'block';
+
+    const titleDisplay = res.userTitle ? ` ${res.userTitle}` : " 老師";
+    document.getElementById('welcomeText').innerText = `👋 嗨 ${res.userName}${titleDisplay}`;
+
+    document.getElementById('adminBtn').style.display = res.isAdmin ? 'block' : 'none';
+    document.getElementById('sysAdminBtn').style.display = res.isSysAdmin ? 'block' : 'none';
+
+    const tipEl = document.getElementById('syncStatusTip');
+    if (tipEl) {
+      if (isFromCache) {
+        tipEl.style.display = 'block';
+        tipEl.style.color = '#0c5460';
+        tipEl.style.background = '#d1ecf1';
+        tipEl.style.border = '1px solid #bee5eb';
+        tipEl.innerHTML = '🔄 正在同步最新會議簽到狀態...';
+      } else {
+        tipEl.style.display = 'block';
+        tipEl.style.color = '#155724';
+        tipEl.style.background = '#d4edda';
+        tipEl.style.border = '1px solid #c3e6cb';
+        tipEl.innerHTML = '✅ 簽到狀態已同步';
+        setTimeout(() => {
+          tipEl.style.display = 'none';
+        }, 1500);
+      }
+    }
+
+    const meetings = res.activeMeetings || (res.activeMeeting ? [res.activeMeeting] : []);
+    renderMeetings(meetings, isFromCache);
+  }
+
+  function initSystemData() {
+    callGasApi("getInitialData", { myLineUserId: myLineUserId })
+      .then(res => {
+        if (res.isBound) {
+          saveLocalUserCache({
+            lineUserId: myLineUserId,
+            userName: res.userName,
+            userTitle: res.userTitle,
+            isAdmin: res.isAdmin,
+            isSysAdmin: res.isSysAdmin,
+            isBound: true,
+            activeMeetings: res.activeMeetings
+          });
+        } else {
+          clearLocalUserCache();
+        }
+
+        applyUserDataToUI(res, false);
+
+        if (res.isBound) {
+          currentActiveMeetings = res.activeMeetings || (res.activeMeeting ? [res.activeMeeting] : []);
+          const needAutoGps = currentActiveMeetings.some(m => !m.isSigned && (m.checkInMode === "GPS自動" || m.checkInMode === "GPS+QR備援") && m.hasGps);
+          if (needAutoGps && !gpsAutoAttempted) {
+            gpsAutoAttempted = true;
+            attemptGpsAutoCheckIn(false);
+          }
+        } else {
+          currentActiveMeetings = [];
+        }
+      })
+      .catch(err => {
+        console.error("背景同步失敗：", err);
+        const tipEl = document.getElementById('syncStatusTip');
+        if (tipEl) {
+          tipEl.style.display = 'block';
+          tipEl.style.color = '#856404';
+          tipEl.style.background = '#fff3cd';
+          tipEl.style.border = '1px solid #ffeeba';
+          tipEl.innerHTML = '⚠️ 背景同步暫時逾時，請檢查網路';
+        }
+      });
+  }
+
+  function manualRefresh() {
+    gpsAutoAttempted = false;
+    const tipEl = document.getElementById('syncStatusTip');
+    if (tipEl) {
+      tipEl.style.display = 'block';
+      tipEl.style.color = '#0c5460';
+      tipEl.style.background = '#d1ecf1';
+      tipEl.style.border = '1px solid #bee5eb';
+      tipEl.innerHTML = '🔄 正在同步最新會議簽到狀態...';
+    }
+    initSystemData();
+  }
+
+  function submitBinding() {
+    const name = document.getElementById('bindName').value.trim();
+    const verifyCode = document.getElementById('bindVerifyCode').value.trim();
+    if (!name || !verifyCode) return alert('請填寫完整的教師姓名與薪資編號末3碼（或公務 Email）！');
+    if (verifyCode.includes('@')) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifyCode)) return alert('請輸入有效的 Email 信箱格式！');
+    } else if (!/^\d{3}$/.test(verifyCode)) {
+      return alert('薪資識別碼必須為 3 位數字，或請改輸入完整公務 Email 信箱！');
+    }
+
+    callGasApi("bindUser", {
+      myLineUserId: myLineUserId,
+      name: name,
+      verifyCode: verifyCode,
+      displayName: myLineDisplayName
+    })
+      .then(res => {
+        alert(res.message);
+        if (res.success) {
+          clearLocalUserCache();
+          location.reload();
+        }
+      })
+      .catch(err => {
+        alert('綁定失敗：' + err.message);
+      });
+  }
+
+  function triggerQrScanner() {
+    if (!myLineUserId) {
+      return alert("系統連線驗證中，請稍候 1 秒再試！");
+    }
+
+    if (!liff.scanCodeV2) {
+      return alert("您的 LINE 版本不支援 scanCodeV2，請使用下方【輸入驗證碼簽到】功能！");
+    }
+
+    liff.scanCodeV2()
+      .then(result => {
+        if (result.value) {
+          submitQrPasscode(result.value);
+        }
+      })
+      .catch(err => {
+        console.log("使用者取消掃描或發生錯誤", err);
+        alert("相機開啟失敗。請改用下方【⌨️ 輸入驗證碼簽到 (備援)】按鈕！");
+      });
+  }
+
+  function toggleManualInputBox() {
+    const box = document.getElementById('manualInputBox');
+    box.style.display = (box.style.display === 'none') ? 'block' : 'none';
+  }
+
+  function submitManualCode() {
+    if (!myLineUserId) {
+      return alert("系統連線驗證中，請稍候 1 秒再試！");
+    }
+
+    const inputEl = document.getElementById('manualPasscode');
+    const code = inputEl.value.trim();
+    if (!code) return alert("請先輸入會議驗證碼！");
+
+    submitQrPasscode(code);
+  }
+
+  function submitQrPasscode(passcode) {
+    const needsDualGps = currentActiveMeetings.some(m => !m.isSigned && m.checkInMode === "QR+GPS雙重");
+
+    if (needsDualGps) {
+      setGpsStatusTip('info', '🛰️ 本場會議啟用雙重驗證，正在確認會場 GPS 位置...');
+      getCurrentPositionPromise()
+        .then(coords => {
+          return callGasApi("processQrCheckIn", {
+            myLineUserId: myLineUserId,
+            scannedCode: passcode,
+            lat: coords.lat,
+            lng: coords.lng
+          });
+        })
+        .then(res => {
+          if (res.success) {
+            setGpsStatusTip('success', res.message);
+            document.getElementById('manualPasscode').value = '';
+            document.getElementById('manualInputBox').style.display = 'none';
+            initSystemData();
+          } else {
+            setGpsStatusTip('warn', res.message);
+          }
+          alert(res.message);
+        })
+        .catch(err => {
+          setGpsStatusTip('warn', `⚠️ ${err.message}`);
+          alert(`⚠️ 雙重驗證失敗：${err.message}`);
+        });
+      return;
+    }
+
+    callGasApi("processQrCheckIn", { myLineUserId: myLineUserId, scannedCode: passcode })
+      .then(res => {
+        alert(res.message);
+        if (res.success) {
+          document.getElementById('manualPasscode').value = '';
+          document.getElementById('manualInputBox').style.display = 'none';
+          initSystemData();
+        }
+      });
+  }
+
+  function showAdminView(targetMeetingName) {
+    document.getElementById('checkInView').style.display = 'none';
+    document.getElementById('adminView').style.display = 'block';
+
+    callGasApi("getAdminDashboardData", { targetMeetingName: targetMeetingName || "", myLineUserId: myLineUserId })
+      .then(res => {
+        if (!res.success) return alert(res.message);
+        const d = res.data;
+
+        const selectEl = document.getElementById('adminMeetingSelect');
+        selectEl.innerHTML = '';
+        d.allMeetings.forEach(mName => {
+          const opt = document.createElement('option');
+          opt.value = mName;
+          opt.innerText = mName;
+          if (mName === d.meetingName) opt.selected = true;
+          selectEl.appendChild(opt);
+        });
+
+        document.getElementById('adminStats').innerText = `【${d.meetingName}】 應到：${d.totalCount}人 | 已到：${d.checkedCount}人 | 未到：${d.uncheckedList.length}人`;
+
+        let html = '';
+        d.uncheckedList.forEach(u => {
+          const boundBadge = u.isBound ? '<span class="badge badge-success">已綁定</span>' : '<span class="badge badge-danger">未綁定</span>';
+
+          const checkboxHtml = u.isBound && u.lineUserId
+            ? `<input type="checkbox" class="remind-checkbox" value="${u.lineUserId}" checked style="width:20px; height:20px; margin:0; cursor:pointer;" title="勾選發送提醒">`
+            : `<input type="checkbox" disabled style="width:20px; height:20px; margin:0; opacity:0.3;" title="未綁定 LINE 帳號，無法發送">`;
+
+          html += `
+            <div class="user-row">
+              <div>
+                <b>${u.name}</b> ${boundBadge}
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <button style="padding:6px 10px; font-size:12px; width:auto;" onclick="manualCheckIn('${u.name}')">代簽</button>
+                <label style="margin:0; display:flex; align-items:center;">
+                  ${checkboxHtml}
+                </label>
+              </div>
+            </div>`;
+        });
+        document.getElementById('uncheckedList').innerHTML = html || '所有人皆已完成簽到！';
+      });
+  }
+
+  function switchAdminMeeting() {
+    showAdminView(document.getElementById('adminMeetingSelect').value);
+  }
+
+  function manualCheckIn(name) {
+    const meeting = document.getElementById('adminMeetingSelect').value;
+    if (confirm(`確定要為 ${name} 老師手動代簽【${meeting}】嗎？`)) {
+      callGasApi("adminManualCheckIn", { name: name, myLineUserId: myLineUserId, targetMeetingName: meeting })
+        .then(res => {
+          alert(res.message);
+          showAdminView(meeting);
+        });
+    }
+  }
+
+  function toggleRemindSelectAll() {
+    isRemindAllSelected = !isRemindAllSelected;
+    const checkboxes = document.querySelectorAll('.remind-checkbox:not(:disabled)');
+    checkboxes.forEach(cb => {
+      cb.checked = isRemindAllSelected;
+    });
+  }
+
+  function sendRemindersToSelected() {
+    const meeting = document.getElementById('adminMeetingSelect').value;
+    const checkedBoxes = document.querySelectorAll('.remind-checkbox:checked');
+    const selectedIds = Array.from(checkedBoxes).map(cb => cb.value).filter(id => id && id.trim() !== "");
+
+    if (selectedIds.length === 0) {
+      alert("請先勾選要發送提醒的同仁（僅限已綁定 LINE 帳號者）！");
+      return;
+    }
+
+    if (confirm(`確定要向勾選的 ${selectedIds.length} 位同仁發送【${meeting}】的 LINE 簽到提醒嗎？`)) {
+      callGasApi("sendReminders", { targetIds: selectedIds, meetingName: meeting })
+        .then(r => alert(r.message));
+    }
+  }
+
+  function closeAdminView() {
+    document.getElementById('adminView').style.display = 'none';
+    document.getElementById('checkInView').style.display = 'block';
+    initSystemData();
+  }
+
+  function showSysAdminMeetingView() {
+    document.getElementById('checkInView').style.display = 'none';
+    document.getElementById('sysAdminMeetingView').style.display = 'block';
+    loadSysAdminMeetings();
+  }
+
+  function closeSysAdminView() {
+    document.getElementById('sysAdminMeetingView').style.display = 'none';
+    document.getElementById('checkInView').style.display = 'block';
+    gpsAutoAttempted = false;
+    initSystemData();
+  }
+
+  function loadSysAdminMeetings() {
+    const container = document.getElementById('sysMeetingList');
+    container.innerHTML = '⏳ 載入中...';
+
+    callGasApi("getMeetingSettingsData", { myLineUserId: myLineUserId })
+      .then(res => {
+        if (!res.success) {
+          alert(res.message);
+          return closeSysAdminView();
+        }
+
+        let html = '';
+        res.meetings.forEach(m => {
+          const isEnable = m.status === '啟用';
+          const badgeColor = isEnable ? '#28a745' : '#dc3545';
+          const safeJson = JSON.stringify(m).replace(/'/g, "&apos;").replace(/"/g, "&quot;");
+          const gpsInfoText = (m.checkInMode && m.checkInMode !== '純QR')
+            ? `<br>🛰️ 模式：<b>${m.checkInMode}</b> (${m.lat !== null && m.lng !== null ? `已設座標 / 半徑 ${m.radius}m` : '⚠️ 尚未設定座標'})`
+            : `<br>📷 模式：純QR`;
+
+          html += `
+            <div style="background:#f8f9fa; border:1px solid #ddd; padding:12px; border-radius:8px; margin-bottom:10px; text-align:left;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="font-size:16px;">${m.name}</b>
+                <span style="background:${badgeColor}; color:white; padding:2px 6px; border-radius:4px; font-size:12px;">${m.status}</span>
+              </div>
+              <div style="font-size:13px; color:#555; margin-top:5px;">
+                📅 日期：${m.dateRule} (${m.startTime} - ${m.endTime})<br>
+                🔑 驗證碼：<b>${m.passcode || '無'}</b> | 👥 對象：${m.target}<br>
+                👤 管理員：${m.meetingAdmins || '無'}${gpsInfoText}
+              </div>
+              <div style="margin-top:8px; display:flex; gap:8px;">
+                <button style="padding:6px 10px; font-size:12px; background:#17a2b8; width:auto;" onclick="openMeetingEditModal(${safeJson})">✏️ 編輯</button>
+                <button style="padding:6px 10px; font-size:12px; background:${isEnable ? '#e74c3c' : '#2ecc71'}; width:auto;" onclick="toggleStatus(${m.rowIndex}, '${isEnable ? '停用' : '啟用'}')">
+                  ${isEnable ? '🚫 停用' : '✅ 啟用'}
+                </button>
+              </div>
+            </div>`;
+        });
+        container.innerHTML = html || '目前尚無任何會議設定。';
+      });
+  }
+
+  function toggleGpsFieldsVisibility() {
+    const mode = document.getElementById('mCheckInMode').value;
+    document.getElementById('gpsConfigSection').style.display = (mode === '純QR') ? 'none' : 'block';
+  }
+
+  function grabCurrentLocationForMeeting() {
+    getCurrentPositionPromise()
+      .then(coords => {
+        document.getElementById('mLat').value = coords.lat.toFixed(6);
+        document.getElementById('mLng').value = coords.lng.toFixed(6);
+        if (!document.getElementById('mRadius').value.trim()) {
+          document.getElementById('mRadius').value = '100';
+        }
+        alert(`📍 已成功抓取目前座標！\n緯度：${coords.lat.toFixed(6)}\n經度：${coords.lng.toFixed(6)}\n(定位誤差約 ±${Math.round(coords.accuracy)} 公尺)`);
+      })
+      .catch(err => {
+        alert('無法抓取目前位置：' + err.message);
+      });
+  }
+
+  function openMeetingEditModal(m = null) {
+    document.getElementById('meetingEditModal').style.display = 'block';
+    if (m) {
+      document.getElementById('modalTitle').innerText = '✏️ 編輯會議';
+      document.getElementById('editRowIndex').value = m.rowIndex;
+      document.getElementById('mName').value = m.name;
+      document.getElementById('mDateRule').value = m.dateRule;
+      document.getElementById('mStartTime').value = m.startTime;
+      document.getElementById('mEndTime').value = m.endTime;
+      document.getElementById('mPasscode').value = m.passcode;
+      document.getElementById('mStatus').value = m.status;
+      document.getElementById('mTarget').value = m.target;
+      document.getElementById('mAdmins').value = m.meetingAdmins;
+      document.getElementById('mCheckInMode').value = m.checkInMode || '純QR';
+      document.getElementById('mLat').value = (m.lat !== null && m.lat !== undefined) ? m.lat : '';
+      document.getElementById('mLng').value = (m.lng !== null && m.lng !== undefined) ? m.lng : '';
+      document.getElementById('mRadius').value = m.radius || 100;
+    } else {
+      document.getElementById('modalTitle').innerText = '➕ 新增會議';
+      document.getElementById('editRowIndex').value = '';
+      document.getElementById('mName').value = '';
+      document.getElementById('mDateRule').value = '';
+      document.getElementById('mStartTime').value = '';
+      document.getElementById('mEndTime').value = '';
+      document.getElementById('mPasscode').value = '';
+      document.getElementById('mStatus').value = '啟用';
+      document.getElementById('mTarget').value = '全體';
+      document.getElementById('mAdmins').value = '';
+      document.getElementById('mCheckInMode').value = '純QR';
+      document.getElementById('mLat').value = '';
+      document.getElementById('mLng').value = '';
+      document.getElementById('mRadius').value = '100';
+    }
+    toggleGpsFieldsVisibility();
+  }
+
+  function closeMeetingModal() {
+    document.getElementById('meetingEditModal').style.display = 'none';
+  }
+
+  function submitMeetingForm() {
+    const mData = {
+      rowIndex: document.getElementById('editRowIndex').value,
+      name: document.getElementById('mName').value.trim(),
+      dateRule: document.getElementById('mDateRule').value.trim(),
+      startTime: document.getElementById('mStartTime').value.trim(),
+      endTime: document.getElementById('mEndTime').value.trim(),
+      passcode: document.getElementById('mPasscode').value.trim(),
+      status: document.getElementById('mStatus').value,
+      target: document.getElementById('mTarget').value.trim(),
+      meetingAdmins: document.getElementById('mAdmins').value.trim(),
+      checkInMode: document.getElementById('mCheckInMode').value,
+      lat: document.getElementById('mLat').value.trim(),
+      lng: document.getElementById('mLng').value.trim(),
+      radius: document.getElementById('mRadius').value.trim() || '100'
+    };
+
+    if (!mData.name || !mData.dateRule || !mData.startTime || !mData.endTime) {
+      return alert('請填寫完整會議名稱、日期與時間！');
+    }
+
+    if (mData.checkInMode !== '純QR' && (!mData.lat || !mData.lng)) {
+      return alert('選擇 GPS 簽到模式時，請填入會場緯度與經度（可點擊「一鍵抓取目前位置座標」）！');
+    }
+
+    callGasApi("saveMeetingSetting", { myLineUserId: myLineUserId, meetingData: mData })
+      .then(res => {
+        alert(res.message);
+        if (res.success) {
+          closeMeetingModal();
+          loadSysAdminMeetings();
+        }
+      });
+  }
+
+  function toggleStatus(rowIndex, newStatus) {
+    callGasApi("toggleMeetingStatus", { myLineUserId: myLineUserId, rowIndex: rowIndex, newStatus: newStatus })
+      .then(res => {
+        alert(res.message);
+        if (res.success) loadSysAdminMeetings();
+      });
+  }
+</script>
+
+</body>
+</html>
