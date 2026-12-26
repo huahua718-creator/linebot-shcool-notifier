@@ -13,6 +13,12 @@ const INBOX_TZ = 'Asia/Taipei';
 const INBOX_MAX_FILE_BYTES = 15 * 1024 * 1024;
 const INBOX_OTHER_TASK_ID = 'OTHER';
 const INBOX_OTHER_TASK_NAME = '其他／臨時檔案（由 AI 自動歸檔）';
+const INBOX_API_ACTIONS = ['init', 'upload', 'stats', 'remind', 'manualStatus', 'exportStatsCsv'];
+const INBOX_MATRIX_SHEET = '繳交統計矩陣';
+const INBOX_SCHOOL_STATS_SHEET = '全校繳交統計總表';
+const INBOX_CACHE_PREFIX_REPORT_DL = 'INBOX_REPORT_DL_';
+const INBOX_MANUAL_PAPER = 'MANUAL_PAPER';
+const INBOX_MANUAL_EXEMPT = 'MANUAL_EXEMPT';
 
 const INBOX_MASTER_SHEET_NAME = '科別總控表';
 const INBOX_MASTER_HEADERS = ['subject_id', 'subject_name', 'coordinator_name', 'spreadsheet_id', 'active'];
@@ -55,7 +61,9 @@ const INBOX_DEFAULT_SUBJECT_CONFIG = {
   INBOX_FOLDER_NAME: '_待整理_Inbox',
   USE_TEACHER_SUBFOLDER: 'TRUE',
   REQUIRE_BIND_CODE: 'TRUE',
-  AI_INCLUDE_FILE_CONTENT: 'FALSE'
+  AI_INCLUDE_FILE_CONTENT: 'FALSE',
+  AUTO_REMIND_TEACHERS: 'TRUE',
+  REMIND_DAYS_BEFORE: '1'
 };
 
 const INBOX_OFFICE_TYPES = {
@@ -91,6 +99,66 @@ class InboxPublicError extends Error {}
 // ==========================
 function inboxProps_() {
   return PropertiesService.getScriptProperties();
+}
+
+function inboxIsApiAction_(action) {
+  return INBOX_API_ACTIONS.includes(String(action || '').trim());
+}
+
+function inboxIsSchoolAdmin_(userId) {
+  const adminId = String(inboxProps_().getProperty('ADMIN_USER_ID') || '').trim();
+  const uid = String(userId || '').trim();
+  return Boolean(adminId && uid && uid === adminId);
+}
+
+function inboxLiffUrl_() {
+  const id = String(inboxProps_().getProperty('INBOX_LIFF_ID') || '').trim();
+  return id ? 'https://liff.line.me/' + id : '';
+}
+
+function inboxGetManageableSubjects_(masterDb, userId) {
+  const isSchoolAdmin = inboxIsSchoolAdmin_(userId);
+  const allSubjects = inboxActiveSubjects_(masterDb).filter(s => s.spreadsheet_id);
+  if (isSchoolAdmin) return { isSchoolAdmin: true, subjects: allSubjects };
+  const uid = String(userId || '').trim();
+  const mine = [];
+  if (uid) {
+    allSubjects.forEach(sub => {
+      try {
+        const subCfg = inboxSubjectConfig_(inboxSubjectDb_(sub));
+        if (String(subCfg.REPORT_LINE_USER_ID || '').trim() === uid) mine.push(sub);
+      } catch (_) {}
+    });
+  }
+  return { isSchoolAdmin: false, subjects: mine };
+}
+
+function inboxDaysBetween_(fromDateStr, toDateStr) {
+  if (!fromDateStr || !toDateStr) return null;
+  const fromMs = Date.parse(fromDateStr + 'T00:00:00+08:00');
+  const toMs = Date.parse(toDateStr + 'T00:00:00+08:00');
+  if (isNaN(fromMs) || isNaN(toMs)) return null;
+  return Math.round((toMs - fromMs) / 86400000);
+}
+
+function inboxDateTime_(value) {
+  if (value instanceof Date) return Utilities.formatDate(value, INBOX_TZ, 'yyyy-MM-dd HH:mm');
+  const s = String(value || '').trim();
+  return s.length > 16 ? s.slice(0, 16) : s;
+}
+
+function inboxLookupMainUidMap_(masterDb) {
+  const map = new Map();
+  if (!masterDb) return map;
+  const sheet = masterDb.getSheetByName('Teacher_List');
+  if (!sheet || sheet.getLastRow() < 2) return map;
+  const rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 6).getValues();
+  rows.forEach(r => {
+    const name = String(r[0] || '').trim();
+    const uid = String(r[5] || '').trim();
+    if (name && uid && !map.has(name)) map.set(name, uid);
+  });
+  return map;
 }
 
 function inboxMasterDb_() {
@@ -454,7 +522,7 @@ function inboxInstallTriggers() {
   });
   ScriptApp.newTrigger('inboxRunScheduledJobs').timeBased().everyMinutes(5).create();
   try {
-    SpreadsheetApp.getUi().alert('排程安裝完成', '已啟用教師收件排程（07:50/18:10 Drive 實檔巡查與缺交統計、08:00/17:00 逐科報告、18:00 AI 歸檔）。', SpreadsheetApp.getUi().ButtonSet.OK);
+    SpreadsheetApp.getUi().alert('排程安裝完成', '已啟用教師收件排程（07:50/18:10 Drive 實檔巡查與缺交統計、08:00/17:00 逐科報告、08:30 截止前未交教師私訊提醒、18:00 AI 歸檔）。', SpreadsheetApp.getUi().ButtonSet.OK);
   } catch (_) {}
 }
 
@@ -464,6 +532,7 @@ function inboxRunScheduledJobs() {
   const minute = Number(Utilities.formatDate(now, INBOX_TZ, 'H')) * 60 + Number(Utilities.formatDate(now, INBOX_TZ, 'm'));
   if (minute >= 470 && minute < 480) inboxRunOnce_('MORNING_AUDIT', today, inboxUpdateMissingReport);
   if (minute >= 480 && minute < 540) inboxRunOnce_('MORNING', today, () => inboxSendDailyReport(today, 'MORNING'));
+  if (minute >= 510 && minute < 570) inboxRunOnce_('DEADLINE_REMIND', today, () => inboxSendDeadlineReminders(today));
   if (minute >= 1020 && minute < 1080) inboxRunOnce_('EVENING', today, () => inboxSendDailyReport(today, 'EVENING'));
   if (minute >= 1080 && minute < 1140) inboxRunOnce_('ORGANIZE', today, inboxOrganizeAll);
   if (minute >= 1090 && minute < 1160 && inboxProps_().getProperty('INBOX_JOB_ORGANIZE') === today) {
@@ -479,16 +548,54 @@ function inboxRunOnce_(name, today, fn) {
 }
 
 // ==========================
-// 3. LIFF HTTP API (init / upload)
+// 3. LIFF HTTP API (init / upload / stats / remind / manualStatus / exportStatsCsv)
 // ==========================
+function inboxHandleGet_(e) {
+  try {
+    const token = e && e.parameter && e.parameter.token ? String(e.parameter.token).trim() : '';
+    if (!token) {
+      return HtmlService.createHtmlOutput("<div style='font-family:sans-serif;padding:24px;text-align:center;'><h3>⚠️ 缺少下載憑證</h3></div>");
+    }
+    const raw = CacheService.getScriptCache().get(INBOX_CACHE_PREFIX_REPORT_DL + token);
+    if (!raw) {
+      return HtmlService.createHtmlOutput(
+        "<div style='font-family:sans-serif;padding:24px;text-align:center;'>" +
+        "<h3>⚠️ 繳交統計 CSV 下載連結已過期或無效</h3>" +
+        "<p>連結有效期限為 15 分鐘，請回到收件 LIFF 或輸入 <code>!missing</code> 重新產生。</p></div>"
+      );
+    }
+    const meta = JSON.parse(raw);
+    const master = inboxMasterDb_();
+    const allSubjects = inboxActiveSubjects_(master).filter(s => s.spreadsheet_id);
+    const targetIds = Array.isArray(meta.subjectIds) && meta.subjectIds.length ? new Set(meta.subjectIds) : null;
+    const targets = targetIds ? allSubjects.filter(s => targetIds.has(s.subject_id)) : allSubjects;
+    const csv = inboxBuildStatsCsv_(targets, inboxDate_(new Date()));
+    const fileName = (meta.filename || '教師收件繳交統計').replace(/[\\/:*?"<>|]/g, '_') + '.csv';
+    return ContentService.createTextOutput('\uFEFF' + csv)
+      .setMimeType(ContentService.MimeType.CSV)
+      .downloadAsFile(fileName);
+  } catch (err) {
+    return ContentService.createTextOutput('下載異常：' + err.message).setMimeType(ContentService.MimeType.TEXT);
+  }
+}
+
 function handleInboxPost_(e, parsedJson) {
   try {
     const raw = e && e.postData && e.postData.contents;
     if (raw && raw.length > INBOX_MAX_FILE_BYTES * 4 / 3 + 8192) throw new InboxPublicError('請求大小不符。');
     const body = parsedJson || JSON.parse(raw || '{}');
-    if (!body || !['init', 'upload'].includes(body.action)) throw new InboxPublicError('不支援的操作。');
+    if (!body || !inboxIsApiAction_(body.action)) throw new InboxPublicError('不支援的操作。');
     const line = inboxVerifyLine_(body.idToken);
-    const result = body.action === 'init' ? inboxInit_(line) : inboxUpload_(line, body);
+    let result;
+    switch (body.action) {
+      case 'init': result = inboxInit_(line); break;
+      case 'upload': result = inboxUpload_(line, body); break;
+      case 'stats': result = inboxStatsApi_(line, body); break;
+      case 'remind': result = inboxRemindApi_(line, body); break;
+      case 'manualStatus': result = inboxManualStatusApi_(line, body); break;
+      case 'exportStatsCsv': result = inboxExportStatsCsvApi_(line, body); break;
+      default: throw new InboxPublicError('不支援的操作。');
+    }
     return inboxJson_(Object.assign({ status: 'success' }, result));
   } catch (error) {
     if (!(error instanceof InboxPublicError)) console.error('handleInboxPost_ error: ' + error.message);
@@ -575,10 +682,71 @@ function inboxTryAutoBindFromMain_(subDb, teachers, mainProfile, userId) {
   return target;
 }
 
+function inboxBuildTeacherTaskStatusMap_(subDb, teacherId, today) {
+  const byTask = new Map();
+  if (!teacherId) return byTask;
+  inboxRows_(subDb, '收件紀錄').forEach(row => {
+    if (!row.file_id) return;
+    if (String(row.teacher_id || '').trim() !== teacherId) return;
+    const taskId = String(row.task_id || '').trim();
+    if (!taskId || taskId.toUpperCase() === 'OTHER') return;
+    if (!byTask.has(taskId)) {
+      byTask.set(taskId, { fileCount: 0, earliestDate: '', latestAt: '', hasPaper: false, hasExempt: false });
+    }
+    const info = byTask.get(taskId);
+    const sortStatus = String(row.sort_status || '').trim();
+    const fileId = String(row.file_id || '').trim();
+    if (sortStatus === INBOX_MANUAL_EXEMPT || fileId === INBOX_MANUAL_EXEMPT) {
+      info.hasExempt = true;
+    } else if (sortStatus === INBOX_MANUAL_PAPER || fileId === INBOX_MANUAL_PAPER) {
+      info.hasPaper = true;
+    } else {
+      info.fileCount += 1;
+      const d = inboxDate_(row.timestamp);
+      const dt = inboxDateTime_(row.timestamp);
+      if (d && (!info.earliestDate || d < info.earliestDate)) info.earliestDate = d;
+      if (dt && (!info.latestAt || dt > info.latestAt)) info.latestAt = dt;
+    }
+  });
+  return byTask;
+}
+
+function inboxFormatMyTaskStatus_(info, deadline, today) {
+  const daysLeft = deadline ? inboxDaysBetween_(today, deadline) : null;
+  if (info && info.hasExempt) {
+    return { state: 'EXEMPT', label: '免交', submittedAt: '', fileCount: 0, daysLeft };
+  }
+  if (info && info.fileCount > 0) {
+    const isLate = Boolean(deadline && info.earliestDate && info.earliestDate > deadline);
+    return {
+      state: isLate ? 'SUBMITTED_LATE' : 'SUBMITTED_ON_TIME',
+      label: isLate ? '逾期已繳' : '已繳',
+      submittedAt: info.latestAt,
+      fileCount: info.fileCount,
+      daysLeft
+    };
+  }
+  if (info && info.hasPaper) {
+    return { state: 'PAPER', label: '紙本已交', submittedAt: '', fileCount: 0, daysLeft };
+  }
+  if (daysLeft !== null && daysLeft < 0) {
+    return { state: 'OVERDUE', label: '已逾期 ' + Math.abs(daysLeft) + ' 天', submittedAt: '', fileCount: 0, daysLeft };
+  }
+  if (daysLeft === 0) {
+    return { state: 'MISSING', label: '今日截止', submittedAt: '', fileCount: 0, daysLeft };
+  }
+  if (daysLeft !== null && daysLeft <= 3) {
+    return { state: 'MISSING', label: '剩 ' + daysLeft + ' 天', submittedAt: '', fileCount: 0, daysLeft };
+  }
+  return { state: 'MISSING', label: '未繳', submittedAt: '', fileCount: 0, daysLeft };
+}
+
 function inboxInit_(line) {
   const master = inboxMasterDb_();
+  const today = inboxDate_(new Date());
   const mainProfile = inboxLookupMainTeacherByUid_(master, line.sub);
   const subjects = inboxActiveSubjects_(master);
+  const manageable = inboxGetManageableSubjects_(master, line.sub);
   const boundSubjects = [];
   const boundTasks = [];
   const unboundList = [];
@@ -613,7 +781,11 @@ function inboxInit_(line) {
         subjectName: subject.subject_name,
         teacherId: bound.teacher_id
       });
-      inboxTasksForSubjectTeacher_(subject, bound, open).forEach(t => boundTasks.push(t));
+      const statusMap = inboxBuildTeacherTaskStatusMap_(subDb, bound.teacher_id, today);
+      inboxTasksForSubjectTeacher_(subject, bound, open).forEach(t => {
+        t.myStatus = inboxFormatMyTaskStatus_(statusMap.get(t.taskId), t.deadline, today);
+        boundTasks.push(t);
+      });
     } else {
       teachers.filter(row => !row.line_user_id).forEach(row => {
         const tTasks = inboxTasksForSubjectTeacher_(subject, row, open);
@@ -640,6 +812,15 @@ function inboxInit_(line) {
     }
   });
 
+  const statsMeta = {
+    canViewStats: manageable.subjects.length > 0,
+    isSchoolAdmin: manageable.isSchoolAdmin,
+    manageableSubjects: manageable.subjects.map(s => ({
+      subjectId: s.subject_id,
+      subjectName: s.subject_name
+    }))
+  };
+
   if (boundSubjects.length > 0) {
     boundTasks.push({
       taskKey: 'OTHER',
@@ -648,9 +829,10 @@ function inboxInit_(line) {
       subjectId: boundSubjects.length === 1 ? boundSubjects[0].subjectId : '',
       subjectName: boundSubjects.length === 1 ? boundSubjects[0].subjectName : '',
       teacherId: boundSubjects.length === 1 ? boundSubjects[0].teacherId : '',
-      deadline: ''
+      deadline: '',
+      myStatus: null
     });
-    return {
+    return Object.assign({
       teacherId: boundTeacherId,
       teacherName: boundTeacherName,
       displayName: line.name || '',
@@ -659,10 +841,10 @@ function inboxInit_(line) {
       subjects: boundSubjects,
       teacherList: [],
       openTasks: boundTasks
-    };
+    }, statsMeta);
   }
 
-  return {
+  return Object.assign({
     teacherId: '',
     teacherName: '',
     displayName: line.name || '',
@@ -671,7 +853,7 @@ function inboxInit_(line) {
     subjects: [],
     teacherList: unboundList,
     openTasks: []
-  };
+  }, statsMeta);
 }
 
 function inboxTeacherForUpload_(subDb, subCfg, userId, body, masterDb) {
@@ -865,47 +1047,93 @@ function inboxReceipt_(row, subject) {
 /**
  * 掃描單一科別的 Drive 資料夾與收件紀錄，更新該科「缺交統計」並回傳明細供全校彙總與 LINE 查詢使用。
  */
-function inboxAuditSubjectMissing_(subject, today) {
+// ==========================
+// 4. 統一繳交統計引擎、LIFF 看板、矩陣報表與截止提醒
+// ==========================
+function inboxBuildSubjectStats_(subject, today, options) {
+  const opts = options || {};
+  const checkDrive = opts.checkDrive !== false;
+  const includeClosed = Boolean(opts.includeClosed);
+  const master = opts.masterDb || inboxMasterDb_();
+  const mainUidMap = opts.mainUidMap || inboxLookupMainUidMap_(master);
+
   const subDb = inboxSubjectDb_(subject);
   const subCfg = inboxSubjectConfig_(subDb);
   const teachers = inboxActiveTeachers_(subDb);
   const teachersById = new Map(teachers.map(t => [t.teacher_id, t]));
 
-  // 來源 1：收件紀錄（LIFF 上傳紀錄）
-  const submittedByLog = new Map();
+  const allTaskRows = inboxRows_(subDb, '收件項目').filter(row => {
+    const id = String(row.task_id || '').trim();
+    if (!id || id.toUpperCase() === INBOX_OTHER_TASK_ID) return false;
+    if (includeClosed) return true;
+    const status = String(row.status || '').trim().toUpperCase();
+    return status === 'OPEN' || status === '開放' || status === '開啟';
+  });
+
+  // 彙整收件紀錄（區分：實際上傳 / 紙本手動標記 / 免交標記）
+  const logIndex = new Map();
   inboxRows_(subDb, '收件紀錄').forEach(row => {
     if (!row.file_id) return;
     const tid = String(row.teacher_id || '').trim();
     const taskId = String(row.task_id || '').trim();
-    if (!tid || !taskId || taskId.toUpperCase() === 'OTHER') return;
-    if (!submittedByLog.has(taskId)) submittedByLog.set(taskId, new Set());
-    submittedByLog.get(taskId).add(tid);
+    if (!tid || !taskId || taskId.toUpperCase() === INBOX_OTHER_TASK_ID) return;
+    const key = taskId + '::' + tid;
+    if (!logIndex.has(key)) {
+      logIndex.set(key, {
+        fileCount: 0, earliestDate: '', latestAt: '', latestUrl: '',
+        hasPaper: false, hasExempt: false, paperNote: '', exemptNote: '', manualAt: ''
+      });
+    }
+    const info = logIndex.get(key);
+    const sortStatus = String(row.sort_status || '').trim();
+    const fileId = String(row.file_id || '').trim();
+    const dt = inboxDateTime_(row.timestamp);
+    if (sortStatus === INBOX_MANUAL_EXEMPT || fileId === INBOX_MANUAL_EXEMPT) {
+      info.hasExempt = true;
+      info.exemptNote = String(row.saved_filename || '').trim();
+      if (dt && (!info.manualAt || dt > info.manualAt)) info.manualAt = dt;
+    } else if (sortStatus === INBOX_MANUAL_PAPER || fileId === INBOX_MANUAL_PAPER) {
+      info.hasPaper = true;
+      info.paperNote = String(row.saved_filename || '').trim();
+      if (dt && (!info.manualAt || dt > info.manualAt)) info.manualAt = dt;
+    } else {
+      info.fileCount += 1;
+      const d = inboxDate_(row.timestamp);
+      if (d && (!info.earliestDate || d < info.earliestDate)) info.earliestDate = d;
+      if (dt && (!info.latestAt || dt >= info.latestAt)) {
+        info.latestAt = dt;
+        info.latestUrl = String(row.file_url || '').trim();
+      }
+    }
   });
 
   let rootFolder = null;
-  try {
-    if (subCfg.DRIVE_FOLDER_ID) rootFolder = inboxSubjectRootFolder_(subCfg, subject.subject_name);
-  } catch (e) {
-    console.warn('巡查 Drive 無法存取 [%s]：%s', subject.subject_id, e.message);
+  if (checkDrive && subCfg.DRIVE_FOLDER_ID) {
+    try {
+      rootFolder = inboxSubjectRootFolder_(subCfg, subject.subject_name);
+    } catch (e) {
+      console.warn('巡查 Drive 無法存取 [%s]：%s', subject.subject_id, e.message);
+    }
   }
 
-  const reportRows = [];
-  const summaryItems = [];
-
-  inboxOpenTasks_(subDb).forEach(task => {
+  const tasks = allTaskRows.map(task => {
+    const taskId = String(task.task_id || '').trim();
+    const taskName = String(task.task_name || '').trim();
+    const dueStr = inboxDate_(task.deadline);
+    const officeName = String(task.office_name || '').trim();
+    const taskStatus = String(task.status || '').trim().toUpperCase();
     const required = String(task.required_teachers || '').trim();
     const requiredList = !required || required.toUpperCase() === 'ALL'
       ? teachers
       : inboxParseIds_(required).filter(id => teachersById.has(id)).map(id => teachersById.get(id));
 
-    const receivedIds = new Set(submittedByLog.get(task.task_id) || []);
-
-    // 來源 2 & 3：直接巡查 Drive 該項目資料夾（教師姓名子資料夾有檔 ∪ 項目內檔名含教師姓名）
+    const driveHitIds = new Set();
+    let taskFolderUrl = '';
     if (rootFolder && task.target_folder_name) {
       try {
         const taskFolder = inboxResolvePathFolder_(rootFolder, task.target_folder_name, false);
         if (taskFolder) {
-          // 2a. 檢查所有子資料夾（教師姓名資料夾）
+          taskFolderUrl = taskFolder.getUrl();
           const subs = taskFolder.getFolders();
           while (subs.hasNext()) {
             const sf = subs.next();
@@ -913,47 +1141,175 @@ function inboxAuditSubjectMissing_(subject, today) {
             const sfName = sf.getName();
             const exact = requiredList.filter(t => t.name === sfName);
             if (exact.length === 1) {
-              receivedIds.add(exact[0].teacher_id);
+              driveHitIds.add(exact[0].teacher_id);
             } else {
               const partial = requiredList.filter(t => sfName.includes(t.name));
-              if (partial.length === 1) receivedIds.add(partial[0].teacher_id);
+              if (partial.length === 1) driveHitIds.add(partial[0].teacher_id);
             }
           }
-          // 2b. 檢查項目根目錄直接放置的檔案（檔名包含教師姓名）
           const directFiles = taskFolder.getFiles();
           while (directFiles.hasNext()) {
             const df = directFiles.next();
             if (typeof df.isTrashed === 'function' && df.isTrashed()) continue;
             const dfName = df.getName();
             const matched = requiredList.filter(t => dfName.includes(t.name));
-            if (matched.length === 1) receivedIds.add(matched[0].teacher_id);
+            if (matched.length === 1) driveHitIds.add(matched[0].teacher_id);
           }
         }
       } catch (e) {
-        console.warn('巡查項目資料夾失敗 [%s/%s]：%s', subject.subject_id, task.task_id, e.message);
+        console.warn('巡查項目資料夾失敗 [%s/%s]：%s', subject.subject_id, taskId, e.message);
       }
     }
 
-    const missing = requiredList.filter(t => !receivedIds.has(t.teacher_id));
-    const submittedCount = requiredList.length - missing.length;
-    const missingNames = missing.map(t => t.name).join(', ');
-    const dueStr = inboxDate_(task.deadline);
+    let onTimeCount = 0;
+    let lateCount = 0;
+    let paperCount = 0;
+    let exemptCount = 0;
+    let missingCount = 0;
+    const submittedList = [];
+    const missingList = [];
+    const statusByTeacherId = {};
 
+    requiredList.forEach(t => {
+      const info = logIndex.get(taskId + '::' + t.teacher_id);
+      const lineUid = String(t.line_user_id || '').trim() || mainUidMap.get(t.name) || '';
+      const hasBoundLine = /^U[a-f0-9]{32}$/.test(lineUid);
+      let state = 'MISSING';
+      let label = '缺交';
+      let submittedAt = '';
+      let fileCount = 0;
+      let fileUrl = '';
+      let note = '';
+      let source = '';
+
+      if (info && info.hasExempt) {
+        state = 'EXEMPT';
+        label = '免交';
+        exemptCount += 1;
+        submittedAt = info.manualAt;
+        note = info.exemptNote;
+        source = 'MANUAL';
+      } else if (info && info.fileCount > 0) {
+        const isLate = Boolean(dueStr && info.earliestDate && info.earliestDate > dueStr);
+        state = isLate ? 'SUBMITTED_LATE' : 'SUBMITTED_ON_TIME';
+        label = isLate ? '逾期補交' : '準時繳交';
+        if (isLate) lateCount += 1; else onTimeCount += 1;
+        submittedAt = info.latestAt;
+        fileCount = info.fileCount;
+        fileUrl = info.latestUrl;
+        source = 'LIFF';
+      } else if (info && info.hasPaper) {
+        state = 'PAPER';
+        label = '紙本已交';
+        paperCount += 1;
+        submittedAt = info.manualAt;
+        note = info.paperNote;
+        source = 'MANUAL';
+      } else if (driveHitIds.has(t.teacher_id)) {
+        state = 'SUBMITTED_ON_TIME';
+        label = 'Drive 已交';
+        onTimeCount += 1;
+        fileUrl = taskFolderUrl;
+        source = 'DRIVE';
+      } else {
+        state = (dueStr && today > dueStr) ? 'OVERDUE' : 'MISSING';
+        label = state === 'OVERDUE' ? '逾期缺交' : '缺交';
+        missingCount += 1;
+      }
+
+      const record = {
+        teacherId: t.teacher_id,
+        name: t.name,
+        group: t.group || '',
+        state,
+        label,
+        submittedAt,
+        fileCount,
+        fileUrl,
+        note,
+        source,
+        lineUserId: lineUid,
+        hasBoundLine
+      };
+      statusByTeacherId[t.teacher_id] = record;
+      if (state === 'MISSING' || state === 'OVERDUE') missingList.push(record);
+      else submittedList.push(record);
+    });
+
+    const effectiveRequired = Math.max(0, requiredList.length - exemptCount);
+    const submittedEffective = onTimeCount + lateCount + paperCount;
+    const completionRate = effectiveRequired > 0
+      ? Number(((submittedEffective / effectiveRequired) * 100).toFixed(1))
+      : (requiredList.length > 0 ? 100 : 0);
+    const onTimeRate = effectiveRequired > 0
+      ? Number((((onTimeCount + paperCount) / effectiveRequired) * 100).toFixed(1))
+      : (requiredList.length > 0 ? 100 : 0);
+    const daysLeft = dueStr ? inboxDaysBetween_(today, dueStr) : null;
+
+    return {
+      subjectId: subject.subject_id,
+      subjectName: subject.subject_name,
+      officeName,
+      taskId,
+      taskName,
+      status: taskStatus,
+      deadline: dueStr,
+      daysLeft,
+      folderUrl: taskFolderUrl,
+      requiredCount: requiredList.length,
+      effectiveRequired,
+      submittedCount: submittedEffective,
+      onTimeCount,
+      lateCount,
+      paperCount,
+      exemptCount,
+      missingCount,
+      completionRate,
+      onTimeRate,
+      missingNames: missingList.map(m => m.name).join(', '),
+      submittedList,
+      missingList,
+      statusByTeacherId
+    };
+  });
+
+  tasks.sort((a, b) => (a.deadline || '9999-99-99').localeCompare(b.deadline || '9999-99-99') || a.taskName.localeCompare(b.taskName, 'zh-Hant'));
+
+  const folderUrl = subCfg.DRIVE_FOLDER_ID ? 'https://drive.google.com/drive/folders/' + subCfg.DRIVE_FOLDER_ID : '';
+  return {
+    subjectId: subject.subject_id,
+    subjectName: subject.subject_name,
+    coordinatorName: subject.coordinator_name || '',
+    sheetUrl: subDb.getUrl(),
+    folderUrl,
+    teachers,
+    subCfg,
+    tasks
+  };
+}
+
+function inboxAuditSubjectMissing_(subject, today) {
+  const stats = inboxBuildSubjectStats_(subject, today, { checkDrive: true, includeClosed: false });
+  const subDb = inboxSubjectDb_(subject);
+  const reportRows = [];
+  const summaryItems = [];
+
+  stats.tasks.forEach(t => {
     reportRows.push([
-      today, task.task_id, task.task_name, dueStr,
-      submittedCount, missing.length, missingNames
+      today, t.taskId, t.taskName, t.deadline,
+      t.submittedCount + t.exemptCount, t.missingCount, t.missingNames
     ]);
     summaryItems.push({
       check_date: today,
-      office_name: task.office_name || '',
+      office_name: t.officeName,
       subject_id: subject.subject_id,
       subject_name: subject.subject_name,
-      task_id: task.task_id,
-      task_name: task.task_name,
-      deadline: dueStr,
-      submitted_count: submittedCount,
-      missing_count: missing.length,
-      missing_names: missingNames
+      task_id: t.taskId,
+      task_name: t.taskName,
+      deadline: t.deadline,
+      submitted_count: t.submittedCount + t.exemptCount,
+      missing_count: t.missingCount,
+      missing_names: t.missingNames
     });
   });
 
@@ -967,6 +1323,518 @@ function inboxAuditSubjectMissing_(subject, today) {
     sheet.getRange(reportRows.length + 2, 1, oldCount - reportRows.length, 7).clearContent();
   }
   return summaryItems;
+}
+
+function inboxCreateStatsCsvLink_(subjectIds, filename) {
+  try {
+    const webAppUrl = ScriptApp.getService().getUrl();
+    if (!webAppUrl) return '';
+    const token = Utilities.getUuid().replace(/-/g, '');
+    CacheService.getScriptCache().put(
+      INBOX_CACHE_PREFIX_REPORT_DL + token,
+      JSON.stringify({ subjectIds: subjectIds || [], filename: filename || '教師收件繳交統計' }),
+      900
+    );
+    return webAppUrl + '?action=downloadInboxStats&token=' + token;
+  } catch (_) {
+    return '';
+  }
+}
+
+function inboxStatsApi_(line, body) {
+  const master = inboxMasterDb_();
+  const manageable = inboxGetManageableSubjects_(master, line.sub);
+  if (!manageable.subjects.length) {
+    throw new InboxPublicError('您目前無查看繳交統計看板的權限（僅限各科召集人與管理員）。');
+  }
+
+  const requested = String(body.subjectId || 'ALL').trim().toUpperCase();
+  const targets = requested === 'ALL'
+    ? manageable.subjects
+    : manageable.subjects.filter(s => s.subject_id === requested);
+  if (!targets.length) {
+    throw new InboxPublicError('您無權限查看所選科別的統計資料。');
+  }
+
+  const today = inboxDate_(new Date());
+  const mainUidMap = inboxLookupMainUidMap_(master);
+  const subjectsSummary = [];
+  const tasks = [];
+
+  targets.forEach(sub => {
+    try {
+      const s = inboxBuildSubjectStats_(sub, today, { checkDrive: true, includeClosed: false, masterDb: master, mainUidMap });
+      const totalRequired = s.tasks.reduce((sum, t) => sum + t.effectiveRequired, 0);
+      const totalSubmitted = s.tasks.reduce((sum, t) => sum + t.submittedCount, 0);
+      const totalMissing = s.tasks.reduce((sum, t) => sum + t.missingCount, 0);
+      const totalExempt = s.tasks.reduce((sum, t) => sum + t.exemptCount, 0);
+      subjectsSummary.push({
+        subjectId: s.subjectId,
+        subjectName: s.subjectName,
+        taskCount: s.tasks.length,
+        totalRequired,
+        totalSubmitted,
+        totalMissing,
+        totalExempt,
+        completionRate: totalRequired > 0 ? Number(((totalSubmitted / totalRequired) * 100).toFixed(1)) : (s.tasks.length ? 100 : 0),
+        sheetUrl: s.sheetUrl,
+        folderUrl: s.folderUrl
+      });
+      s.tasks.forEach(t => {
+        const cleanTask = Object.assign({}, t);
+        delete cleanTask.statusByTeacherId;
+        cleanTask.missingList = cleanTask.missingList.map(m => ({
+          teacherId: m.teacherId, name: m.name, group: m.group, state: m.state, label: m.label, hasBoundLine: m.hasBoundLine
+        }));
+        cleanTask.submittedList = cleanTask.submittedList.map(m => ({
+          teacherId: m.teacherId, name: m.name, group: m.group, state: m.state, label: m.label,
+          submittedAt: m.submittedAt, fileCount: m.fileCount, fileUrl: m.fileUrl, note: m.note, source: m.source
+        }));
+        tasks.push(cleanTask);
+      });
+    } catch (e) {
+      console.warn('inboxStatsApi_ 略過 [%s]：%s', sub.subject_id, e.message);
+    }
+  });
+
+  tasks.sort((a, b) => (a.deadline || '9999-99-99').localeCompare(b.deadline || '9999-99-99') || a.subjectName.localeCompare(b.subjectName, 'zh-Hant'));
+
+  return {
+    checkedAt: Utilities.formatDate(new Date(), INBOX_TZ, 'yyyy-MM-dd HH:mm'),
+    isSchoolAdmin: manageable.isSchoolAdmin,
+    manageableSubjects: manageable.subjects.map(s => ({ subjectId: s.subject_id, subjectName: s.subject_name })),
+    subjectsSummary,
+    tasks
+  };
+}
+
+function inboxPushTeacherReminder_(lineUserId, messageText) {
+  const token = inboxLineAccessToken_();
+  const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    headers: { Authorization: 'Bearer ' + token },
+    payload: JSON.stringify({ to: lineUserId, messages: [{ type: 'text', text: messageText }] })
+  });
+  return res.getResponseCode() === 200;
+}
+
+function inboxRemindApi_(line, body) {
+  const master = inboxMasterDb_();
+  const manageable = inboxGetManageableSubjects_(master, line.sub);
+  const subjectId = String(body.subjectId || '').trim().toUpperCase();
+  const taskId = String(body.taskId || '').trim();
+  const teacherIds = Array.isArray(body.teacherIds) ? body.teacherIds.map(id => String(id || '').trim()).filter(Boolean) : [];
+  if (!subjectId || !taskId || !teacherIds.length) {
+    throw new InboxPublicError('請先勾選要催交的教師。');
+  }
+  const subject = manageable.subjects.find(s => s.subject_id === subjectId);
+  if (!subject) throw new InboxPublicError('您無權限發送此科別的催交提醒。');
+
+  const subDb = inboxSubjectDb_(subject);
+  const task = inboxRows_(subDb, '收件項目').find(r => String(r.task_id || '').trim() === taskId);
+  if (!task) throw new InboxPublicError('找不到指定的繳交項目。');
+
+  const mainUidMap = inboxLookupMainUidMap_(master);
+  const teachers = new Map(inboxActiveTeachers_(subDb).map(t => [t.teacher_id, t]));
+  const dueStr = inboxDate_(task.deadline);
+  const liffUrl = inboxLiffUrl_();
+  const linkHint = liffUrl ? '\n立即上傳：' + liffUrl : '';
+
+  let sentCount = 0;
+  let skippedUnboundCount = 0;
+  const seenUids = new Set();
+
+  teacherIds.forEach(tid => {
+    const t = teachers.get(tid);
+    if (!t) return;
+    const uid = String(t.line_user_id || '').trim() || mainUidMap.get(t.name) || '';
+    if (!/^U[a-f0-9]{32}$/.test(uid)) {
+      skippedUnboundCount += 1;
+      return;
+    }
+    if (seenUids.has(uid)) return;
+    seenUids.add(uid);
+    const msg = '🔔 【文件繳交提醒】\n' + t.name + ' 老師您好：\n' +
+      '[' + subject.subject_name + '] 「' + task.task_name + '」' +
+      (dueStr ? '（截止日：' + dueStr + '）' : '') +
+      '目前尚未收到您的檔案，再煩請撥冗透過收件系統上傳，謝謝！' + linkHint;
+    try {
+      if (inboxPushTeacherReminder_(uid, msg)) sentCount += 1;
+    } catch (e) {
+      console.warn('催交發送失敗 [%s]：%s', t.name, e.message);
+    }
+  });
+
+  if (!sentCount && skippedUnboundCount) {
+    throw new InboxPublicError('勾選的 ' + skippedUnboundCount + ' 位老師皆尚未綁定 LINE，無法發送私訊提醒。');
+  }
+  const extra = skippedUnboundCount ? '（略過 ' + skippedUnboundCount + ' 位未綁定 LINE 同仁）' : '';
+  return {
+    sentCount,
+    skippedUnboundCount,
+    message: '已成功發送催交提醒給 ' + sentCount + ' 位教師！' + extra
+  };
+}
+
+function inboxManualStatusApi_(line, body) {
+  const master = inboxMasterDb_();
+  const manageable = inboxGetManageableSubjects_(master, line.sub);
+  const subjectId = String(body.subjectId || '').trim().toUpperCase();
+  const taskId = String(body.taskId || '').trim();
+  const teacherId = String(body.teacherId || '').trim();
+  const mode = String(body.mode || '').trim().toUpperCase();
+  const note = String(body.note || '').trim().slice(0, 80);
+
+  if (!subjectId || !taskId || !teacherId || !['PAPER', 'EXEMPT', 'CLEAR'].includes(mode)) {
+    throw new InboxPublicError('標記參數不完整。');
+  }
+  const subject = manageable.subjects.find(s => s.subject_id === subjectId);
+  if (!subject) throw new InboxPublicError('您無權限修改此科別的繳交狀態。');
+
+  return inboxWithLock_(() => {
+    const subDb = inboxSubjectDb_(subject);
+    const teacher = inboxActiveTeachers_(subDb).find(t => t.teacher_id === teacherId);
+    if (!teacher) throw new InboxPublicError('找不到指定的教師資料。');
+    const task = inboxRows_(subDb, '收件項目').find(r => String(r.task_id || '').trim() === taskId);
+    if (!task) throw new InboxPublicError('找不到指定的繳交項目。');
+
+    const logSheet = inboxSheet_(subDb, '收件紀錄');
+    const rows = inboxRows_(subDb, '收件紀錄');
+    // 清除既有手動標記（由下往上刪除避免列號位移）
+    const toDelete = [];
+    rows.forEach(r => {
+      const sameTeacher = String(r.teacher_id || '').trim() === teacherId;
+      const sameTask = String(r.task_id || '').trim() === taskId;
+      const fid = String(r.file_id || '').trim();
+      const sStatus = String(r.sort_status || '').trim();
+      if (sameTeacher && sameTask && (fid === INBOX_MANUAL_PAPER || fid === INBOX_MANUAL_EXEMPT || sStatus === INBOX_MANUAL_PAPER || sStatus === INBOX_MANUAL_EXEMPT)) {
+        toDelete.push(r.rowNumber);
+      }
+    });
+    toDelete.sort((a, b) => b - a).forEach(rn => logSheet.deleteRow(rn));
+
+    if (mode !== 'CLEAR') {
+      const marker = mode === 'EXEMPT' ? INBOX_MANUAL_EXEMPT : INBOX_MANUAL_PAPER;
+      const label = mode === 'EXEMPT' ? '免交' : '紙本已交';
+      const displayNote = note ? label + '：' + note : label + '（召集人手動標記）';
+      const nextRow = logSheet.getLastRow() + 1;
+      inboxEnsureRows_(logSheet, nextRow);
+      logSheet.getRange(nextRow, 1, 1, INBOX_SUBJECT_SCHEMA['收件紀錄'].length).setValues([[
+        new Date(),
+        inboxLiteral_(teacher.teacher_id),
+        inboxLiteral_(teacher.name),
+        inboxLiteral_(taskId),
+        inboxLiteral_(displayNote),
+        inboxLiteral_(displayNote),
+        marker,
+        '',
+        marker,
+        inboxLiteral_(String(task.target_folder_name || '')),
+        ''
+      ]]);
+    }
+
+    inboxAuditSubjectMissing_(subject, inboxDate_(new Date()));
+    const actionMsg = mode === 'CLEAR'
+      ? '已取消 ' + teacher.name + ' 老師的手動標記。'
+      : '已將 ' + teacher.name + ' 老師標記為「' + (mode === 'EXEMPT' ? '免交' : '紙本已交') + '」。';
+    return { message: actionMsg };
+  });
+}
+
+function inboxExportStatsCsvApi_(line, body) {
+  const master = inboxMasterDb_();
+  const manageable = inboxGetManageableSubjects_(master, line.sub);
+  if (!manageable.subjects.length) throw new InboxPublicError('您無權限匯出繳交統計報表。');
+  const requested = String(body.subjectId || 'ALL').trim().toUpperCase();
+  const targets = requested === 'ALL'
+    ? manageable.subjects
+    : manageable.subjects.filter(s => s.subject_id === requested);
+  if (!targets.length) throw new InboxPublicError('您無權限匯出所選科別報表。');
+  const today = inboxDate_(new Date());
+  const filename = (requested === 'ALL' ? '全校' : targets[0].subject_name) + '_教師繳交統計_' + today;
+  const downloadUrl = inboxCreateStatsCsvLink_(targets.map(s => s.subject_id), filename);
+  if (!downloadUrl) throw new InboxPublicError('目前無法產生 CSV 下載連結，請先確認 Web App 已部署。');
+  return { downloadUrl, filename: filename + '.csv' };
+}
+
+function inboxBuildStatsCsv_(subjects, today) {
+  const master = inboxMasterDb_();
+  const mainUidMap = inboxLookupMainUidMap_(master);
+  const esc = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+  const lines = [];
+  const generatedAt = Utilities.formatDate(new Date(), INBOX_TZ, 'yyyy-MM-dd HH:mm');
+
+  lines.push(['教師收件繳交統計報表', '統計時間：' + generatedAt].map(esc).join(','));
+  lines.push(['科別', '派發處室', '項目編號', '項目名稱', '截止日期', '狀態', '應交人數', '準時繳交', '逾期補交', '紙本已交', '免交', '缺交人數', '完成率', '準時率', '缺交名單'].map(esc).join(','));
+
+  const perSubject = [];
+  subjects.forEach(sub => {
+    try {
+      const s = inboxBuildSubjectStats_(sub, today, { checkDrive: true, includeClosed: true, masterDb: master, mainUidMap });
+      perSubject.push(s);
+      s.tasks.forEach(t => {
+        lines.push([
+          s.subjectName, t.officeName, t.taskId, t.taskName, t.deadline, t.status,
+          t.effectiveRequired, t.onTimeCount, t.lateCount, t.paperCount, t.exemptCount,
+          t.missingCount, t.completionRate + '%', t.onTimeRate + '%', t.missingNames
+        ].map(esc).join(','));
+      });
+    } catch (e) {
+      console.warn('CSV 略過科別 [%s]：%s', sub.subject_id, e.message);
+    }
+  });
+
+  perSubject.forEach(s => {
+    lines.push('');
+    lines.push(['=== ' + s.subjectName + ' 教師 × 收件項目矩陣 ==='].map(esc).join(','));
+    const headers = ['教師編號', '教師姓名', '組別', '實交/應交', '完成率', '準時率']
+      .concat(s.tasks.map(t => t.taskName + (t.deadline ? ' (截止 ' + t.deadline + ')' : '')));
+    lines.push(headers.map(esc).join(','));
+    s.teachers.forEach(teacher => {
+      let req = 0, sub = 0, onTime = 0;
+      const cells = s.tasks.map(t => {
+        const rec = t.statusByTeacherId[teacher.teacher_id];
+        if (!rec) return '—';
+        if (rec.state === 'EXEMPT') return '➖ 免交';
+        req += 1;
+        if (rec.state === 'SUBMITTED_ON_TIME') { sub += 1; onTime += 1; return '✅ ' + rec.label; }
+        if (rec.state === 'PAPER') { sub += 1; onTime += 1; return '📝 紙本已交'; }
+        if (rec.state === 'SUBMITTED_LATE') { sub += 1; return '🟡 逾期補交'; }
+        return '❌ ' + rec.label;
+      });
+      const compRate = req > 0 ? ((sub / req) * 100).toFixed(1) + '%' : '—';
+      const otRate = req > 0 ? ((onTime / req) * 100).toFixed(1) + '%' : '—';
+      lines.push([teacher.teacher_id, teacher.name, teacher.group || '', sub + '/' + req, compRate, otRate].concat(cells).map(esc).join(','));
+    });
+  });
+
+  return lines.join('\r\n');
+}
+
+function inboxGenerateMatrixReport() {
+  return inboxWithLock_(() => {
+    const master = inboxMasterDb_();
+    const today = inboxDate_(new Date());
+    const nowStr = Utilities.formatDate(new Date(), INBOX_TZ, 'yyyy-MM-dd HH:mm');
+    const mainUidMap = inboxLookupMainUidMap_(master);
+    const schoolRows = [];
+    const doneSubjects = [];
+    const failedSubjects = [];
+
+    inboxActiveSubjects_(master).forEach(sub => {
+      if (!sub.spreadsheet_id) return;
+      try {
+        const s = inboxBuildSubjectStats_(sub, today, { checkDrive: true, includeClosed: true, masterDb: master, mainUidMap });
+        const subDb = inboxSubjectDb_(sub);
+        let sheet = subDb.getSheetByName(INBOX_MATRIX_SHEET);
+        if (sheet) sheet.clear();
+        else sheet = subDb.insertSheet(INBOX_MATRIX_SHEET);
+
+        const taskCount = s.tasks.length;
+        const totalCols = Math.max(6, 6 + taskCount);
+
+        const totalEffReq = s.tasks.reduce((sum, t) => sum + t.effectiveRequired, 0);
+        const totalSub = s.tasks.reduce((sum, t) => sum + t.submittedCount, 0);
+        const totalOnTime = s.tasks.reduce((sum, t) => sum + t.onTimeCount + t.paperCount, 0);
+        const avgComp = totalEffReq > 0 ? ((totalSub / totalEffReq) * 100).toFixed(1) + '%' : '—';
+        const avgOnTime = totalEffReq > 0 ? ((totalOnTime / totalEffReq) * 100).toFixed(1) + '%' : '—';
+
+        sheet.getRange(1, 1)
+          .setValue('📊 【' + s.subjectName + '】教師繳交統計矩陣（含準時 / 逾期 / 紙本 / 免交）')
+          .setFontSize(13).setFontWeight('bold');
+        sheet.getRange(2, 1, 1, 5)
+          .setValues([['統計項目數', '在職教師數', '整體完成率', '整體準時率', '報表時間']])
+          .setFontWeight('bold').setBackground('#e2e8f0').setHorizontalAlignment('center');
+        sheet.getRange(3, 1, 1, 5)
+          .setValues([[taskCount, s.teachers.length, avgComp, avgOnTime, nowStr]])
+          .setHorizontalAlignment('center');
+
+        const headers = ['教師編號', '教師姓名', '組別', '實交/應交', '完成率', '準時率']
+          .concat(s.tasks.map(t => t.taskName + (t.deadline ? '\n(截止 ' + t.deadline + ')' : '')));
+        sheet.getRange(5, 1, 1, headers.length)
+          .setValues([headers])
+          .setFontWeight('bold').setBackground('#135a40').setFontColor('#ffffff')
+          .setHorizontalAlignment('center').setVerticalAlignment('middle').setWrap(true);
+
+        if (s.teachers.length > 0) {
+          const rows = [];
+          const bgs = [];
+          const fgs = [];
+          const fws = [];
+
+          s.teachers.forEach(teacher => {
+            let req = 0, subCnt = 0, otCnt = 0;
+            const cells = [];
+            const rowBg = ['#ffffff', '#ffffff', '#ffffff', '#ffffff', '#ffffff', '#ffffff'];
+            const rowFg = ['#172f26', '#172f26', '#4d6258', '#172f26', '#172f26', '#172f26'];
+            const rowFw = ['normal', 'bold', 'normal', 'bold', 'bold', 'normal'];
+
+            s.tasks.forEach(t => {
+              const rec = t.statusByTeacherId[teacher.teacher_id];
+              if (!rec) {
+                cells.push('—');
+                rowBg.push('#f8fafc'); rowFg.push('#94a3b8'); rowFw.push('normal');
+                return;
+              }
+              if (rec.state === 'EXEMPT') {
+                cells.push('➖ 免交');
+                rowBg.push('#e2e8f0'); rowFg.push('#475569'); rowFw.push('normal');
+                return;
+              }
+              req += 1;
+              if (rec.state === 'SUBMITTED_ON_TIME') {
+                subCnt += 1; otCnt += 1;
+                cells.push('✅ 準時');
+                rowBg.push('#d4edda'); rowFg.push('#155724'); rowFw.push('bold');
+              } else if (rec.state === 'PAPER') {
+                subCnt += 1; otCnt += 1;
+                cells.push('📝 紙本');
+                rowBg.push('#dbeafe'); rowFg.push('#1e40af'); rowFw.push('bold');
+              } else if (rec.state === 'SUBMITTED_LATE') {
+                subCnt += 1;
+                cells.push('🟡 逾期');
+                rowBg.push('#fff3cd'); rowFg.push('#856404'); rowFw.push('bold');
+              } else {
+                cells.push('❌ 缺交');
+                rowBg.push('#f8d7da'); rowFg.push('#721c24'); rowFw.push('bold');
+              }
+            });
+
+            const compRate = req > 0 ? ((subCnt / req) * 100).toFixed(1) + '%' : '—';
+            const otRate = req > 0 ? ((otCnt / req) * 100).toFixed(1) + '%' : '—';
+            rows.push([inboxLiteral_(teacher.teacher_id), inboxLiteral_(teacher.name), inboxLiteral_(teacher.group || ''), subCnt + '/' + req, compRate, otRate].concat(cells));
+            bgs.push(rowBg); fgs.push(rowFg); fws.push(rowFw);
+          });
+
+          const dataRange = sheet.getRange(6, 1, rows.length, headers.length);
+          dataRange.setValues(rows).setBackgrounds(bgs).setFontColors(fgs).setFontWeights(fws).setHorizontalAlignment('center');
+
+          if (taskCount > 0) {
+            const footRow = ['—', '各項完成率', '', totalSub + '/' + totalEffReq, avgComp, avgOnTime]
+              .concat(s.tasks.map(t => t.completionRate + '%'));
+            sheet.getRange(6 + rows.length, 1, 1, headers.length)
+              .setValues([footRow]).setFontWeight('bold').setBackground('#eef5f0').setHorizontalAlignment('center');
+          }
+        }
+
+        sheet.setFrozenRows(5);
+        sheet.setFrozenColumns(2);
+        sheet.autoResizeColumns(1, totalCols);
+
+        s.tasks.forEach(t => {
+          schoolRows.push([
+            s.subjectName, t.officeName, t.taskId, t.taskName, t.deadline, t.status,
+            t.effectiveRequired, t.onTimeCount, t.lateCount, t.paperCount, t.exemptCount,
+            t.missingCount, t.completionRate + '%', t.onTimeRate + '%', t.missingNames
+          ]);
+        });
+        doneSubjects.push(s.subjectName);
+      } catch (e) {
+        console.warn('產生矩陣報表失敗 [%s]：%s', sub.subject_id, e.message);
+        failedSubjects.push(sub.subject_name + '（' + e.message + '）');
+      }
+    });
+
+    // 寫入主控表「全校繳交統計總表」
+    let masterStats = master.getSheetByName(INBOX_SCHOOL_STATS_SHEET);
+    if (masterStats) masterStats.clear();
+    else masterStats = master.insertSheet(INBOX_SCHOOL_STATS_SHEET);
+
+    const schoolHeaders = ['科別', '派發處室', '項目編號', '項目名稱', '截止日期', '狀態', '應交', '準時', '逾期補交', '紙本', '免交', '缺交', '完成率', '準時率', '缺交名單'];
+    masterStats.getRange(1, 1).setValue('📊 全校教師繳交統計總表（更新時間：' + nowStr + '）').setFontSize(13).setFontWeight('bold');
+    masterStats.getRange(2, 1, 1, schoolHeaders.length)
+      .setValues([schoolHeaders]).setFontWeight('bold').setBackground('#135a40').setFontColor('#ffffff').setHorizontalAlignment('center');
+    if (schoolRows.length) {
+      masterStats.getRange(3, 1, schoolRows.length, schoolHeaders.length)
+        .setValues(schoolRows.map(r => r.map(inboxLiteral_)));
+    }
+    masterStats.setFrozenRows(2);
+    masterStats.autoResizeColumns(1, schoolHeaders.length);
+
+    const msg = '已產生「繳交統計矩陣」與「' + INBOX_SCHOOL_STATS_SHEET + '」。' +
+      (doneSubjects.length ? '\n完成科別：' + doneSubjects.join('、') : '\n目前無已設定試算表 ID 的科別。') +
+      '\n共彙整 ' + schoolRows.length + ' 筆項目統計。' +
+      (failedSubjects.length ? '\n略過：' + failedSubjects.join('；') : '');
+    try { SpreadsheetApp.getUi().alert('繳交統計矩陣產生完成', msg, SpreadsheetApp.getUi().ButtonSet.OK); } catch (_) {}
+    return msg;
+  });
+}
+
+function inboxSendDeadlineReminders(todayArg) {
+  const today = todayArg || inboxDate_(new Date());
+  const master = inboxMasterDb_();
+  const mainUidMap = inboxLookupMainUidMap_(master);
+  const state = inboxProps_();
+  const liffUrl = inboxLiffUrl_();
+  const linkHint = liffUrl ? '\n立即開啟收件頁上傳：' + liffUrl : '';
+
+  // 依教師 LINE UID 整併，確保每位老師一天最多只收到 1 封提醒
+  const perTeacher = new Map();
+  inboxActiveSubjects_(master).forEach(sub => {
+    if (!sub.spreadsheet_id) return;
+    try {
+      const s = inboxBuildSubjectStats_(sub, today, { checkDrive: true, includeClosed: false, masterDb: master, mainUidMap });
+      if (String(s.subCfg.AUTO_REMIND_TEACHERS || 'TRUE').trim().toUpperCase() === 'FALSE') return;
+      const rawDays = Number(s.subCfg.REMIND_DAYS_BEFORE);
+      const remindDays = isNaN(rawDays) || rawDays < 0 ? 1 : Math.floor(rawDays);
+
+      s.tasks.forEach(t => {
+        if (!t.deadline || t.daysLeft === null) return;
+        const shouldRemind = t.daysLeft === 0 || (remindDays > 0 && t.daysLeft === remindDays);
+        if (!shouldRemind || !t.missingList.length) return;
+
+        t.missingList.forEach(m => {
+          if (!m.hasBoundLine) return;
+          if (!perTeacher.has(m.lineUserId)) {
+            perTeacher.set(m.lineUserId, { name: m.name, items: [] });
+          }
+          perTeacher.get(m.lineUserId).items.push({
+            subjectName: s.subjectName,
+            taskId: t.taskId,
+            taskName: t.taskName,
+            deadline: t.deadline,
+            daysLeft: t.daysLeft
+          });
+        });
+      });
+    } catch (e) {
+      console.warn('截止提醒掃描略過 [%s]：%s', sub.subject_id, e.message);
+    }
+  });
+
+  let sentCount = 0;
+  let skippedDupCount = 0;
+  perTeacher.forEach((entry, uid) => {
+    const dedupeKey = 'INBOX_REMINDED_' + today + '_' + inboxHash_(uid + ':' + entry.items.map(i => i.taskId + '@' + i.deadline).sort().join('|')).slice(0, 12);
+    if (state.getProperty(dedupeKey) === '1') {
+      skippedDupCount += 1;
+      return;
+    }
+    const lines = entry.items.map(it =>
+      '・[' + it.subjectName + '] ' + it.taskName + '（' + (it.daysLeft === 0 ? '今日截止' : '剩 ' + it.daysLeft + ' 天截止') + '：' + it.deadline + '）'
+    );
+    const msg = '⏰ 【文件繳交截止提醒】\n' + entry.name + ' 老師您好，以下項目即將截止，尚未收到您的檔案：\n\n' +
+      lines.join('\n') + '\n\n如已交紙本或已上傳至其他位置，請通知召集人協助標記即可。' + linkHint;
+    try {
+      if (inboxPushTeacherReminder_(uid, msg)) {
+        state.setProperty(dedupeKey, '1');
+        sentCount += 1;
+      }
+    } catch (e) {
+      console.warn('截止提醒推播失敗 [%s]：%s', entry.name, e.message);
+    }
+  });
+
+  const summary = '截止前未交提醒完成（' + today + '）：已提醒 ' + sentCount + ' 位教師' +
+    (skippedDupCount ? '，略過今日已提醒 ' + skippedDupCount + ' 位' : '') + '。';
+  console.log(summary);
+  if (!todayArg) {
+    try { SpreadsheetApp.getUi().alert('截止前未交教師提醒', summary, SpreadsheetApp.getUi().ButtonSet.OK); } catch (_) {}
+  }
+  return summary;
 }
 
 function inboxUpdateMissingReport() {
@@ -1065,7 +1933,9 @@ function inboxHandleMissingCommand_(userId, argText, isAdmin) {
   if (!blocks.length) {
     return '📊 Drive 實檔巡查完成（' + today + '）：目前沒有符合條件的開放收件項目。';
   }
-  return '📊 Drive 實檔即時缺交巡查（' + today + '）\n\n' + blocks.join('\n\n');
+  const csvUrl = inboxCreateStatsCsvLink_(targetSubjects.map(s => s.subject_id), '教師收件缺交統計_' + today);
+  const csvHint = csvUrl ? '\n\n📥 完整繳交統計矩陣 CSV（15 分鐘有效）：\n' + csvUrl : '';
+  return '📊 Drive 實檔即時缺交巡查（' + today + '）\n\n' + blocks.join('\n\n') + csvHint;
 }
 
 // ==========================

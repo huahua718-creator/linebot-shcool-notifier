@@ -46,12 +46,14 @@ function onOpen(e) {
         .addItem('派發「處室派發項目」至各科試算表與資料夾', 'inboxDispatchOfficeTasks')
         .addSeparator()
         .addItem('立即巡查 Drive 並更新各科與全校缺交總覽', 'inboxUpdateMissingReport')
+        .addItem('產生各科「繳交統計矩陣」與全校總表', 'inboxGenerateMatrixReport')
         .addItem('依項目編號一鍵彙整全校檔案至處室資料夾', 'inboxCollectFilesForOffice')
         .addSeparator()
         .addItem('產生各科教師首次綁定碼', 'inboxGenerateBindingCodes')
         .addItem('立即執行各科 AI 待整理歸檔', 'inboxOrganizeAll')
         .addItem('立即發送各科召集人收件報告', 'inboxSendDailyReport')
-        .addItem('安裝收件定時排程（早晚巡查報告＋AI整理）', 'inboxInstallTriggers'))
+        .addItem('立即執行截止前未交教師提醒', 'inboxSendDeadlineReminders')
+        .addItem('安裝收件定時排程（早晚巡查報告＋截止提醒＋AI整理）', 'inboxInstallTriggers'))
       .addSubMenu(ui.createMenu('會議簽到管理（共用 Teacher_List）')
         .addItem('初始化簽到工作表（會議設定／紀錄／簽到管理員）', 'checkinSetupSheets')
         .addItem('產生會議驗證碼 QR Code', 'checkinShowQRCodeModal')
@@ -298,6 +300,9 @@ function doGet(e) {
   if (merged.action === 'downloadReport' && merged.token && typeof checkinHandleGet_ === 'function') {
     return checkinHandleGet_(e);
   }
+  if (merged.action === 'downloadInboxStats' && merged.token && typeof inboxHandleGet_ === 'function') {
+    return inboxHandleGet_(e);
+  }
 
   if (merged.page === 'member-editor') {
     ensureAllSheetSchemas();
@@ -345,7 +350,7 @@ function doPost(e) {
     if (json && json.liffApiAction) {
       return handleLiffHttpApi(json);
     }
-    if (json && (json.action === 'init' || json.action === 'upload') && typeof handleInboxPost_ === 'function') {
+    if (json && json.action && typeof inboxIsApiAction_ === 'function' && inboxIsApiAction_(json.action) && typeof handleInboxPost_ === 'function') {
       return handleInboxPost_(e, json);
     }
     if (json && json.action && typeof checkinIsApiAction_ === 'function' && checkinIsApiAction_(json.action)) {
